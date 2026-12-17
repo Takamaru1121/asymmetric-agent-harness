@@ -1,0 +1,53 @@
+services:
+  # 1. ハーネスコア（APIキーを持たず、ユーザー窓口と反射系・熟慮系の振り分けを担当）
+  harness:
+    build: ./harness
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    environment:
+      - OLLAMA_HOST=${OLLAMA_HOST:-http://docker.internal}
+      - PROXY_URL=http://proxy:8001
+      - SANDBOX_URL=http://sandbox:8002
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - proxy
+      - sandbox
+    networks:
+      - frontend_net
+      - internal_net
+
+  # 2. 認証プロキシ（APIキーを独占保持し、LLMからの外部通信を検査・中継）
+  proxy:
+    build: ./proxy
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+    networks:
+      - internal_net
+      - external_net
+
+  # 3. 最小権限サンドボックス（非root・読み取り専用・外部通信完全遮断でツール実行）
+  sandbox:
+    build: ./sandbox
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64M,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal_net
+
+networks:
+  frontend_net:
+    driver: bridge
+  internal_net:
+    driver: bridge
+    internal: true
+  external_net:
+    driver: bridge
