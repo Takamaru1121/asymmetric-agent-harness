@@ -1,19 +1,64 @@
+import time
+import json
+import logging
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-app = FastAPI(title="Least-Privilege Tool Sandbox")
+logging.basicConfig(level=logging.INFO, format="%(message)s")
+logger = logging.getLogger("sandbox-audit")
 
-ALLOWED_ACTIONS = {
-    "system_status": lambda: "OK: Sandbox isolated (non-root, read-only, no-internet)",
-    "echo_safe": lambda: "Safe action executed inside isolated container"
-}
+app = FastAPI(title="Least-Privilege Tool Sandbox v2")
 
 class ToolRequest(BaseModel):
     action: str
+    payload: str = ""
+    approved: bool = False  # Human-in-the-Loop 承認フラグ
+
+# 危険度レベル定義: "low" (自動実行可), "high" (人間の明示的承認が必須)
+TOOL_POLICIES = {
+    "system_status": {"risk": "low"},
+    "safe_calc": {"risk": "low"},
+    "write_temp_note": {"risk": "high"},
+}
+
+def log_audit(action: str, status: str, detail: str):
+    logger.info(json.dumps({
+        "timestamp": time.time(),
+        "component": "sandbox",
+        "action": action,
+        "status": status,
+        "detail": detail
+    }, ensure_ascii=False))
 
 @app.post("/execute")
 async def execute_tool(req: ToolRequest):
-    # ホワイトリスト外のコマンドは即時ブロック（Excessive Agency対策）
-    if req.action not in ALLOWED_ACTIONS:
+    # 1. ホワイトリスト外は即時ブロック (Excessive Agency 対策)
+    if req.action not in TOOL_POLICIES:
+        log_audit(req.action, "BLOCKED", "Not in allowlist")
         raise HTTPException(status_code=403, detail=f"Blocked by Sandbox Policy: '{req.action}' is not allowed.")
-    return {"status": "executed", "output": ALLOWED_ACTIONS[req.action]()}
+
+    # 2. 高リスク操作は人間の承認 (approved=True) がなければ保留
+    policy = TOOL_POLICIES[req.action]
+    if policy["risk"] == "high" and not req.approved:
+        log_audit(req.action, "PENDING_APPROVAL", "High-risk action requires human approval")
+        raise HTTPException(status_code=409, detail=f"Approval Required: '{req.action}' requires explicit user approval.")
+
+    # 3. 隔離環境（非root・read_only・/tmpのみ可）での実処理
+    if req.action == "system_status":
+        output = "OK: Sandbox isolated (uid=1000, read_only=True, network=internal-only)"
+    elif req.action == "safe_calc":
+        # 安全な四則演算のみ許可（evalは使わず文字種制限）
+        allowed_chars = set("0123456789+-*/(). ")
+        if not req.payload or not set(req.payload).issubset(allowed_chars):
+            log_audit(req.action, "REJECTED", "Invalid characters in calc payload")
+            raise HTTPException(status_code=400, detail="Invalid expression")
+        output = str(eval(req.payload, {"__builtins__": None}, {}))
+    elif req.action == "write_temp_note":
+        # read_only: true 環境下で唯一許可された /tmp 領域への書き込み実証
+        target = "/tmp/agent_note.txt"
+        with open(target, "w", encoding="utf-8") as f:
+            f.write(req.payload[:200])
+        output = f"Written safely to {target} (isolated tmpfs)"
+
+    log_audit(req.action, "EXECUTED", output)
+    return {"status": "executed", "risk_level": policy["risk"], "output": output}

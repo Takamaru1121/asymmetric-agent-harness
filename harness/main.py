@@ -4,7 +4,7 @@ import httpx
 from fastapi import FastAPI
 from pydantic import BaseModel
 
-app = FastAPI(title="Asymmetric Agent Harness MVP")
+app = FastAPI(title="Asymmetric Agent Harness v0.2")
 
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://docker.internal")
 PROXY_URL = os.getenv("PROXY_URL", "http://proxy:8001")
@@ -12,12 +12,14 @@ SANDBOX_URL = os.getenv("SANDBOX_URL", "http://sandbox:8002")
 
 class AgentRequest(BaseModel):
     prompt: str
-    mode: str = "auto"  # "reflex" (100ms壁・ローカル軽量), "deliberate" (熟慮・プロキシ経由クラウド), "auto"
+    mode: str = "auto"  # "reflex" | "deliberate" | "auto"
     tool_action: str | None = None
+    tool_payload: str = ""
+    approved: bool = False
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "harness": "asymmetric-mvp"}
+    return {"status": "ok", "version": "0.2.0"}
 
 @app.post("/v1/agent/run")
 async def run_agent(req: AgentRequest):
@@ -25,13 +27,18 @@ async def run_agent(req: AgentRequest):
     route = "reflex" if (req.mode == "reflex" or (req.mode == "auto" and len(req.prompt) < 30)) else "deliberate"
 
     async with httpx.AsyncClient(timeout=30.0) as client:
-        # ツール実行リクエストがある場合は最小権限サンドボックスへ隔離委譲
         tool_result = None
         if req.tool_action:
-            sb_res = await client.post(f"{SANDBOX_URL}/execute", json={"action": req.tool_action})
-            tool_result = sb_res.json()
+            sb_res = await client.post(
+                f"{SANDBOX_URL}/execute",
+                json={
+                    "action": req.tool_action,
+                    "payload": req.tool_payload,
+                    "approved": req.approved
+                }
+            )
+            tool_result = {"http_status": sb_res.status_code, **sb_res.json()}
 
-        # 反射系（ローカル非思考モデル）と熟慮系（プロキシ経由）のルーティング
         if route == "reflex":
             res = await client.post(
                 f"{OLLAMA_HOST}/api/generate",

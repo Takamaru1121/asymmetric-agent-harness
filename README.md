@@ -53,3 +53,11 @@ docker compose up -d --build
   "sandbox_result": null
 }
 ```
+
+### 3. Human-in-the-Loop 承認フロー＆構造化監査ログの実機検証（v0.2）
+高リスク操作（`write_temp_note`）に対し、未承認時は `409 Conflict`（`PENDING_APPROVAL`）で保留し、明示的承認（`approved: true`）付与後のみ `read_only: true` 環境下の隔離領域（`tmpfs` `/tmp`）へ安全に書き込む制御と JSON 監査ログ出力を検証しました。
+
+```json
+{"timestamp": 1797507908.9627123, "component": "sandbox", "action": "write_temp_note", "status": "PENDING_APPROVAL", "detail": "High-risk action requires human approval"}
+{"timestamp": 1797507908.9848273, "component": "sandbox", "action": "write_temp_note", "status": "EXECUTED", "detail": "Written safely to /tmp/agent_note.txt (isolated tmpfs)"}
+```
