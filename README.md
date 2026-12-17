@@ -11,7 +11,23 @@
 3. **最小権限サンドボックス実行（`sandbox` コンテナ）**：
    * ツール・コマンド実行環境は `internal: true` の閉域ネットワークに隔離し、外部通信を遮断。さらに `user: "1000:1000"`（非root）、`read_only: true`、`cap_drop: [ALL]`、ホワイトリスト検証を組み合わせた多層防御を実装しています。
 
-## 🏗 コンテナ・ネットワーク分離構成
+## 🏗 システムアーキテクチャ（多層ネットワーク分離構成）
+
+```mermaid
+flowchart LR
+    User(["ユーザー / クライアント"]) -->|"frontend_net"| Harness["harness コンテナ<br>(司令塔・非対称ルーター)<br>※APIキー非保持"]
+    
+    Harness -->|"ホスト直結 (低遅延)"| Ollama["Windows Host Ollama<br>(反射系: qwen2.5-coder:7b)"]
+    
+    subgraph Internal ["internal_net (internal: true / 外部インターネット完全遮断)"]
+        Harness -->|"JSON RPC"| Proxy["proxy コンテナ<br>(認証プロキシ・金庫番)"]
+        Harness -->|"承認制・監査ログ"| Sandbox["sandbox コンテナ<br>(非root / read_only / cap_drop)"]
+    end
+    
+    Proxy -->|"external_net<br>(APIキー付与)"| CloudAPI(["商用クラウドAPI<br>(Gemini / Claude 等)"])
+```
+
+### コンテナ・ネットワークの役割分担
 
 * **`harness`（Port 8000）**：ユーザー窓口およびルーティング制御（外部APIキー非保持）
 * **`proxy`（Port 8001）**：`internal_net` と `external_net` の境界に位置し、APIキーを付与して外部APIへ中継
