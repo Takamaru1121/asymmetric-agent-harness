@@ -42,6 +42,39 @@ docker compose up -d --build
 
 起動後、`http://localhost:8000/docs` からAPIテストが可能です。
 
+## 📖 具体的な使い方（APIリクエスト例）
+
+起動後、ブラウザの Swagger UI（`http://localhost:8000/docs`）または `curl` から `POST /v1/agent/run` へ JSON リクエストを送信して利用します。
+
+### 1. 反射系ルート（ローカル軽量モデルによる即時応答）
+短い問いかけや即時レスポンスが必要な場合は `mode: "reflex"` を指定します。
+
+```bash
+curl -X POST http://localhost:8000/v1/agent/run \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "了解！一言だけ返して", "mode": "reflex"}'
+```
+
+### 2. 熟慮系ルート（認証プロキシ経由・APIキー秘匿実行）
+複雑な推論を行う場合は `mode: "deliberate"` を指定します。APIキーは `proxy` コンテナ内で付与されるため、呼び出し側にキーは露出しません。
+
+```bash
+curl -X POST http://localhost:8000/v1/agent/run \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "システム障害の切り分け手順を整理してください", "mode": "deliberate"}'
+```
+
+### 3. 隔離サンドボックスでのツール実行（Human-in-the-Loop 承認フロー）
+* **低リスク操作（自動実行）**：計算（`safe_calc`）や状態確認（`system_status`）は隔離コンテナ内で即時実行されます。
+* **高リスク操作（承認必須）**：ファイル書き込み（`write_temp_note`）等は `approved: true` を付与しない限り `409 Conflict` で保留されます。
+
+```bash
+# 承認付きで隔離領域（/tmp）へ安全に書き込む例
+curl -X POST http://localhost:8000/v1/agent/run \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "作業メモを保存", "mode": "deliberate", "tool_action": "write_temp_note", "tool_payload": "検証完了メモ", "approved": true}'
+```
+
 ## ✅ 実機動作確認・セキュリティ境界実証ログ
 
 ### 1. 熟慮系（プロキシ隔離）＆危険コマンドのポリシー遮断（異常系）
