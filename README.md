@@ -33,6 +33,15 @@ flowchart LR
 * **`proxy`（Port 8001）**：`internal_net` と `external_net` の境界に位置し、APIキーを付与して外部APIへ中継
 * **`sandbox`（Port 8002）**：`internal_net` 専用（外部通信不可）・非root・読み取り専用コンテナ
 
+## 💻 検証環境・技術スタック
+
+* **OS / 仮想環境**: Windows 11 / WSL2 (Ubuntu)
+* **CPU**: AMD Ryzen 7 9800X3D
+* **GPU / VRAM**: AMD Radeon RX 9070 XT（VRAM 16GB）
+* **システムメモリ (DRAM)**: DDR5-32GB
+* **コンテナ / ネットワーク**: Docker / Docker Compose（`internal: true` 閉域分離・非root・`read_only`・`cap_drop: [ALL]`）
+* **バックエンド / 推論エンジン**: Python 3.11 / FastAPI / httpx / Ollama（`qwen2.5-coder:7b`）
+
 ## 🚀 起動方法
 
 ```bash
