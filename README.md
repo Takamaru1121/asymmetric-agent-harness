@@ -119,3 +119,35 @@ curl -X POST http://localhost:8000/v1/agent/run \
 {"timestamp": 1797507908.9627123, "component": "sandbox", "action": "write_temp_note", "status": "PENDING_APPROVAL", "detail": "High-risk action requires human approval"}
 {"timestamp": 1797507908.9848273, "component": "sandbox", "action": "write_temp_note", "status": "EXECUTED", "detail": "Written safely to /tmp/agent_note.txt (isolated tmpfs)"}
 ```
+
+---
+
+## 🔄 v0.3 アップデート：マルチAPIプロキシ ＆ 上流/下流パイプライン連携
+
+商用クラウドAPI（熟慮系）を単一モデルから **「上流（設計・監査役）」と「下流（大容量圧縮・抽出ワーカー）」の2段階パイプライン** へ拡張しました。
+
+### 1. 4段階の非対称ルーティング（`decide_route`）
+* **`reflex`**：短文・即応タスクをローカルLLM（Ollama / `qwen2.5-coder:7b`）へ振り分け
+* **`worker_heavy`**：大量テキスト整形・抽出を下流ワーカー（Gemini）へ単独ルーティング
+* **`architect_audit`**：システム設計・セキュリティ監査を上流（Claude）へ単独ルーティング
+* **`pipeline_auto`**：大量データ入力時に「下流（JSON構造化圧縮）→ 上流（根本原因推論・対策立案）」を自動リレー実行
+
+### 2. マルチAPIプロキシ隔離 ＆ 自動フォールバック（`proxy` コンテナ）
+* `GEMINI_API_KEY` および `ANTHROPIC_API_KEY` はすべて `proxy` コンテナの環境変数のみに隔離し、`harness` / `sandbox` には一切公開しません。
+* `ANTHROPIC_API_KEY` 未設定時は、上流ルートも自動的に Gemini へフォールバックする構成を備えています。
+
+### 3. パイプライン連携の実機検証ログ（v0.3）
+Linux カーネルの OOM Killer ログに対し、`mode: "pipeline_auto"` で下流抽出と上流原因分析を実行した実測結果です（モック制御オーバーヘッド：**64.6 ms**）。
+
+```json
+{
+  "route": "pipeline_auto",
+  "latency_ms": 64.6,
+  "intermediate_compression": {
+    "summary": "OOM Killerによるpython3強制終了を検知",
+    "key_findings": ["anon-rss: 14.2GB到達", "PID 1842 killed"],
+    "suspected_causes": ["メモリリークまたはバッチ処理の一括ロード"]
+  },
+  "sandbox_result": null
+}
+```
