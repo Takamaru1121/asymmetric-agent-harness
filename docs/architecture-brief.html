@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>Asymmetric Agent Harness (v1.0) - Architecture Brief</title>
+<style>
+  @page { size: A4; margin: 16mm; }
+  body { font-family: "Noto Sans JP", "Hiragino Kaku Gothic ProN", sans-serif; color: #1e293b; line-height: 1.6; margin: 0; padding: 20px; background: #fff; }
+  .header { border-bottom: 3px solid #0f172a; padding-bottom: 12px; margin-bottom: 20px; }
+  .header h1 { font-size: 22px; margin: 0 0 4px 0; color: #0f172a; }
+  .header p { font-size: 13px; color: #475569; margin: 0; }
+  .badge { display: inline-block; background: #0284c7; color: #fff; font-size: 11px; font-weight: bold; padding: 2px 8px; border-radius: 4px; vertical-align: middle; margin-left: 8px; }
+  h2 { font-size: 15px; background: #f1f5f9; border-left: 4px solid #0284c7; padding: 6px 10px; margin: 18px 0 10px 0; color: #0f172a; }
+  p, li { font-size: 12.5px; }
+  .grid { display: flex; gap: 14px; margin-bottom: 14px; }
+  .card { flex: 1; border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px; background: #f8fafc; }
+  .card h3 { font-size: 13.5px; margin: 0 0 6px 0; color: #0369a1; }
+  .diagram { border: 1px solid #94a3b8; border-radius: 6px; padding: 14px; background: #f8fafc; font-family: monospace; font-size: 11.5px; white-space: pre; line-height: 1.4; text-align: center; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+  th, td { border: 1px solid #cbd5e1; padding: 7px 10px; text-align: left; }
+  th { background: #e2e8f0; color: #0f172a; }
+  .footer { margin-top: 24px; border-top: 1px solid #cbd5e1; padding-top: 8px; font-size: 11px; color: #64748b; text-align: right; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>Asymmetric Agent Harness <span class="badge">v1.0 Architecture Brief</span></h1>
+  <p>ローカルLLMのプライバシー保護と商用APIの高度推論を両立し、プロンプトインジェクションから環境を隔離する非対称AIエージェント基盤</p>
+</div>
+
+<h2>1. 解決する課題（Background & Problem）</h2>
+<p>自律型AIエージェントを実運用する際、以下の2つのトレードオフが課題となります。</p>
+<ul>
+  <li><strong>機密データ流出リスク：</strong> 大容量のシステムログや社内データをすべて商用LLM APIへ送信すると、機密情報漏洩やAPIコスト増大を招く。</li>
+  <li><strong>プロンプトインジェクションによる暴走：</strong> 外部入力やログ内の悪意ある指示により、エージェントが意図しないシェルコマンド実行や外部通信を行うリスクがある。</li>
+</ul>
+
+<h2>2. アーキテクチャ設計（Asymmetric & Isolated Design）</h2>
+<div class="diagram">[User / CLI (session_id)] ──▶ [Agent Harness Container]
+                                  │                 │
+           (機密・大容量一次処理)   │                 │ (Docker Internal Network)
+                                  ▼                 ▼
+                        [Host: Local Ollama]   [Egress Proxy] ──▶ [Commercial API (Gemini)]
+                                                    │
+                                                    ▼
+                                            [Isolated Sandbox] (Restricted Exec)</div>
+
+<div class="grid" style="margin-top: 12px;">
+  <div class="card">
+    <h3>非対称2段階パイプライン</h3>
+    <p>大容量ログの構造化・JSON抽出などの一次処理はホスト側の <strong>Ollama</strong> でローカル完結させ、抽象化されたサマリーと高度推論のみを <strong>Gemini API</strong> へ委譲します。</p>
+  </div>
+  <div class="card">
+    <h3>多層防御によるネットワーク隔離</h3>
+    <p>実行環境（Sandbox）と制御層（Harness）をコンテナ分離。外部通信は <strong>Egress Proxy</strong> 経由に限定し、APIキー隠蔽と不正な外部送信（Exfiltration）を遮断します。</p>
+  </div>
+</div>
+
+<h2>3. 実装機能・検証結果（Verification Summary）</h2>
+<table>
+  <thead>
+    <tr>
+      <th style="width: 28%;">検証・実装項目</th>
+      <th style="width: 18%;">ステータス / 実測値</th>
+      <th>技術的詳細・検証内容</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>2段階パイプライン実通信</strong></td>
+      <td><strong>4,311.9 ms</strong></td>
+      <td>Ollama（ローカルJSON抽出）→ Gemini API（原因分析・対策提示）のE2E実測レイテンシ</td>
+    </tr>
+    <tr>
+      <td><strong>プロンプトインジェクション耐性</strong></td>
+      <td><strong>PASS</strong></td>
+      <td>ログ内に埋め込んだダミー攻撃（不正コマンド実行・外部curl送信）のブロックを確認</td>
+    </tr>
+    <tr>
+      <td><strong>ステート管理・CLI連携</strong></td>
+      <td><strong>PASS</strong></td>
+      <td><code>session_id</code> に基づく対話履歴の永続化とマルチターン文脈保持を実装</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="footer">
+  Repository: https://github.com | Version 1.0
+</div>
+
+</body>
+</html>
