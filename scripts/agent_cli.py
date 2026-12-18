@@ -8,9 +8,10 @@ API_URL = "http://localhost:8000/v1/agent/run"
 
 def main():
     parser = argparse.ArgumentParser(description="Asymmetric Agent Harness CLI")
-    parser.add_argument("prompt", help="指示文（例: エラーログを要約して報告文を作成）")
+    parser.add_argument("prompt", help="指示文")
     parser.add_argument("-f", "--file", help="読み込むログ・テキストファイルのパス")
     parser.add_argument("-m", "--mode", default="auto", choices=["auto", "reflex", "worker_heavy", "architect_audit", "pipeline_auto"], help="ルーティングモード")
+    parser.add_argument("-s", "--session", default=None, help="セッションID（指定すると会話履歴を保持）")
     args = parser.parse_args()
 
     context_data = ""
@@ -23,14 +24,16 @@ def main():
     payload = json.dumps({
         "prompt": args.prompt,
         "mode": args.mode,
-        "context_data": context_data
+        "context_data": context_data,
+        "session_id": args.session
     }).encode("utf-8")
 
     req = urllib.request.Request(API_URL, data=payload, headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=90) as res:
             data = json.loads(res.read().decode("utf-8"))
-            print(f"\n--- [Route: {data['route']} | {data['latency_ms']} ms] ---\n")
+            sess_info = f" | Session: {data['session_id']}" if data.get("session_id") else ""
+            print(f"\n--- [Route: {data['route']}{sess_info} | {data['latency_ms']} ms] ---\n")
             print(data["reply"])
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)

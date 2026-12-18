@@ -1,3 +1,5 @@
+from collections import deque
+import asyncio
 import json
 import re
 import time
@@ -21,6 +23,11 @@ OLLAMA_URL = "http://" + "host.docker.internal:11434/api/generate"
 LOCAL_MODEL = "qwen2.5-coder:7b"
 CONTEXT_THRESHOLD_CHARS = 3000
 REFLEX_THRESHOLD_CHARS = 300
+
+# --- サーキットブレーカー（ルート別タイムアウト秒数） ---
+TIMEOUT_REFLEX_SEC = 5.0
+TIMEOUT_WORKER_SEC = 15.0
+TIMEOUT_ARCHITECT_SEC = 30.0
 
 # --- システムプロンプト定義 ---
 PROMPTS = {
@@ -46,6 +53,24 @@ PROMPTS = {
 }
 
 
+# --- 軽量インメモリ・セッション管理（直近6メッセージ保持） ---
+MAX_HISTORY_TURNS = 6
+SESSION_STORE: dict[str, deque[str]] = {}
+
+def build_prompt_with_history(session_id: str | None, current_prompt: str) -> str:
+    if not session_id or session_id not in SESSION_STORE or not SESSION_STORE[session_id]:
+        return current_prompt
+    history_text = "\n".join(SESSION_STORE[session_id])
+    return f"【これまでの会話履歴】\n{history_text}\n\n【今回の指示】\n{current_prompt}"
+
+def save_session_turn(session_id: str | None, user_msg: str, assistant_msg: str) -> None:
+    if not session_id:
+        return
+    if session_id not in SESSION_STORE:
+        SESSION_STORE[session_id] = deque(maxlen=MAX_HISTORY_TURNS)
+    SESSION_STORE[session_id].append(f"User: {user_msg[:500]}")
+    SESSION_STORE[session_id].append(f"Assistant: {assistant_msg[:1000]}")
+
 class AgentRunRequest(BaseModel):
     prompt: str
     mode: str = "auto"  # "auto" | "reflex" | "worker_heavy" | "architect_audit" | "pipeline_auto"
@@ -53,6 +78,7 @@ class AgentRunRequest(BaseModel):
     tool_action: str | None = None
     tool_payload: str | None = None
     approved: bool = False
+    session_id: str | None = None
 
 
 def decide_route(req: AgentRunRequest) -> str:
@@ -130,6 +156,7 @@ async def execute_sandbox(
 async def run_agent(req: AgentRunRequest):
     start = time.perf_counter()
     route = decide_route(req)
+    effective_prompt = build_prompt_with_history(req.session_id, req.prompt)
     sandbox_res = None
     intermediate = None
 
@@ -152,55 +179,66 @@ async def run_agent(req: AgentRunRequest):
             )
             sandbox_res["audit_report"] = audit_report
 
+        degraded = False
         if route == "reflex":
             try:
-                res = await client.post(
-                    OLLAMA_URL,
-                    json={"model": LOCAL_MODEL, "prompt": req.prompt, "stream": False},
+                res = await asyncio.wait_for(
+                    client.post(OLLAMA_URL, json={"model": LOCAL_MODEL, "prompt": effective_prompt, "stream": False}),
+                    timeout=TIMEOUT_REFLEX_SEC,
                 )
                 res.raise_for_status()
                 reply = res.json().get("response", "")
+            except asyncio.TimeoutError:
+                raise HTTPException(status_code=504, detail=f"Circuit Breaker: reflex exceeded {TIMEOUT_REFLEX_SEC}s")
             except Exception as e:
                 raise HTTPException(status_code=502, detail=f"Local Ollama failed: {e}")
 
         elif route == "worker_heavy":
-            reply = await call_proxy(
-                client,
-                "gemini",
-                PROMPTS["worker_heavy"],
-                f"指示:\n{req.prompt}\n\n対象データ:\n{req.context_data}",
-            )
+            try:
+                reply = await asyncio.wait_for(
+                    call_proxy(client, "gemini", PROMPTS["worker_heavy"], f"指示:\n{effective_prompt}\n\n対象データ:\n{req.context_data}"),
+                    timeout=TIMEOUT_WORKER_SEC,
+                )
+            except asyncio.TimeoutError:
+                raise HTTPException(status_code=504, detail=f"Circuit Breaker: worker_heavy exceeded {TIMEOUT_WORKER_SEC}s")
 
         elif route == "architect_audit":
-            reply = await call_proxy(
-                client,
-                "claude",
-                PROMPTS["architect_audit"],
-                f"指示:\n{req.prompt}\n\n補足情報:\n{req.context_data}",
-            )
+            try:
+                reply = await asyncio.wait_for(
+                    call_proxy(client, "claude", PROMPTS["architect_audit"], f"指示:\n{effective_prompt}\n\n補足情報:\n{req.context_data}"),
+                    timeout=TIMEOUT_ARCHITECT_SEC,
+                )
+            except asyncio.TimeoutError:
+                raise HTTPException(status_code=504, detail=f"Circuit Breaker: architect_audit exceeded {TIMEOUT_ARCHITECT_SEC}s")
 
         elif route == "pipeline_auto":
-            compressed_raw = await call_proxy(
-                client,
-                "gemini",
-                PROMPTS["pipeline_worker"],
-                f"目的: {req.prompt}\n\n生データ:\n{req.context_data}",
-                json_mode=True,
-            )
+            try:
+                compressed_raw = await asyncio.wait_for(
+                    call_proxy(client, "gemini", PROMPTS["pipeline_worker"], f"目的: {effective_prompt}\n\n生データ:\n{req.context_data}", json_mode=True),
+                    timeout=TIMEOUT_WORKER_SEC,
+                )
+            except asyncio.TimeoutError:
+                raise HTTPException(status_code=504, detail=f"Circuit Breaker: pipeline downstream exceeded {TIMEOUT_WORKER_SEC}s")
             intermediate = safe_parse_json(compressed_raw)
-            reply = await call_proxy(
-                client,
-                "claude",
-                PROMPTS["pipeline_architect"],
-                f"元の依頼: {req.prompt}\n\n下流ワーカーからの抽出JSON:\n{compressed_raw}",
-            )
+            try:
+                reply = await asyncio.wait_for(
+                    call_proxy(client, "claude", PROMPTS["pipeline_architect"], f"元の依頼: {effective_prompt}\n\n下流ワーカーからの抽出JSON:\n{compressed_raw}"),
+                    timeout=TIMEOUT_ARCHITECT_SEC,
+                )
+            except asyncio.TimeoutError:
+                degraded = True
+                reply = "[Partial Response / 縮退応答] 上流推論がタイムアウトしたため、下流ワーカーによる抽出結果のみを返却します。"
 
         else:
             raise HTTPException(status_code=400, detail=f"Unknown route: {route}")
 
+    if not degraded:
+        save_session_turn(req.session_id, req.prompt, reply)
     latency_ms = round((time.perf_counter() - start) * 1000, 1)
     return {
         "route": route,
+        "session_id": req.session_id,
+        "degraded": degraded,
         "latency_ms": latency_ms,
         "intermediate_compression": intermediate,
         "reply": reply,
