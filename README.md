@@ -71,4 +71,4 @@ python3 cli.py --session-id demo-01 "直近のシステムログからエラー�
 ```
 
 ## 5. ドキュメント・技術解説
-* 設計詳細・アーキテクチャ解説資料: `docs/architecture-brief.html`（およびPDF版）
+* 設計詳細・アーキテクチャ解説資料: [docs/architecture-brief.html](./docs/architecture-brief.html)（[PDF版](./docs/architecture-brief.pdf)）
