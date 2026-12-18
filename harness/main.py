@@ -152,6 +152,16 @@ async def execute_sandbox(
     return sb.json()
 
 
+@app.get("/v1/agent/tools")
+async def get_available_tools():
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        try:
+            res = await client.get("http://sandbox:8002/v1/tools")
+            res.raise_for_status()
+            return res.json()
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"Sandbox discovery failed: {e}")
+
 @app.post("/v1/agent/run")
 async def run_agent(req: AgentRunRequest):
     start = time.perf_counter()

@@ -62,3 +62,14 @@ async def execute_tool(req: ToolRequest):
 
     log_audit(req.action, "EXECUTED", output)
     return {"status": "executed", "risk_level": policy["risk"], "output": output}
+
+
+@app.get("/v1/tools")
+def list_tools():
+    return {
+        "sandbox_mode": "read_only_isolated",
+        "tools": [
+            {"name": k, "risk_level": v.get("risk", "UNKNOWN"), "requires_approval": v.get("risk", "").upper() != "LOW"}
+            for k, v in TOOL_POLICIES.items()
+        ]
+    }
