@@ -25,6 +25,9 @@ API_URL = "http://localhost:8000/v1/agent/run"
 
 TEMPLATES = {
     "incident": "入力ログ・事象をもとに【1. 発生概要】【2. 影響範囲】【3. 推定原因】【4. 推奨される一次対応】の形式で簡潔な障害一次報告を作成してください。",
+    "deploy": "対象の設定・変更内容をもとに【1. デプロイ前チェックリスト】【2. 想定される影響・ダウンタイム】【3. 本番反映手順】【4. 異常発生時の即時ロールバック手順】を作成してください。",
+    "security": "セキュリティアーキテクトとして、対象コード・設定に対し【1. 機密情報・APIキー露出リスク】【2. 権限境界・コンテナ隔離の不備】【3. 外部通信・インジェクション耐性】【4. 具体的な修正コード案】を厳密に監査してください。",
+    "postmortem": "SRE視点で障害対応の経緯・ログをもとに【1. サマリー】【2. タイムライン】【3. 根本原因（5 Whys）】【4. 再発防止・Toil削減アクション】の形式でポストモーテムを作成してください。",
     "ticket": "入力内容をもとに、課題管理ツールにそのまま起票できる形式で【タイトル】【背景・事象】【対応方針】【完了条件（DoD）】を作成してください。",
     "daily": "入力メモをもとに、エンジニア向け日報形式で【本日の実施事項】【得られた知見・課題】【明日の予定】に整理してください。",
     "review": "入力された設定ファイルやコードに対し、セキュリティリスク・障害要因・改善ポイントを厳格にレビューしてください。",
@@ -57,7 +60,7 @@ def main():
 
     # テンプレート利用時でmode未指定(auto)なら、大量データはpipeline_autoへ誘導
     mode = args.mode
-    if args.template in ("incident", "review") and mode == "auto" and context_data:
+    if args.template in ("incident", "review", "deploy", "security") and mode == "auto" and context_data:
         mode = "pipeline_auto"
     elif args.template in ("fix", "test", "refactor") and mode == "auto":
         mode = "architect_audit"
