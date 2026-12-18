@@ -34,6 +34,11 @@ PROMPTS = {
         "あなたはログ・コード解析ワーカーです。与えられた大量データから重要な事実、異常箇所、関連設定のみを抽出し、"
         '{"summary": "...", "key_findings": ["..."], "suspected_causes": ["..."]} の純粋なJSON形式のみで出力してください。'
     ),
+    "tool_audit": (
+        "あなたはセキュリティ監査AIです。実行予定のツール操作とペイロードを検証し、"
+        "{\"risk_level\": \"LOW|MEDIUM|HIGH\", \"side_effects\": \"副作用の要約\", \"recommendation\": \"APPROVE|REJECT\"} "
+        "の純粋なJSON形式のみで出力してください。"
+    ),
     "pipeline_architect": (
         "あなたはシニアSRE・アーキテクトです。下流ワーカーが抽出した構造化レポートをもとに、"
         "根本原因の特定、具体的な修正手順、および実行時のセキュリティリスクを簡潔に提示してください。"
@@ -93,6 +98,18 @@ async def call_proxy(
     return res.json()["text"]
 
 
+async def audit_tool_action(
+    client: httpx.AsyncClient, action: str, payload: str
+) -> dict[str, Any]:
+    raw = await call_proxy(
+        client,
+        "claude",
+        PROMPTS["tool_audit"],
+        f"ツール名: {action}\nペイロード: {payload}",
+        json_mode=True,
+    )
+    return safe_parse_json(raw)
+
 async def execute_sandbox(
     client: httpx.AsyncClient, action: str, payload: str, approved: bool
 ) -> dict[str, Any]:
@@ -118,9 +135,22 @@ async def run_agent(req: AgentRunRequest):
 
     async with httpx.AsyncClient(timeout=90.0) as client:
         if req.tool_action:
+            audit_report = await audit_tool_action(
+                client, req.tool_action, req.tool_payload or ""
+            )
+            if not req.approved:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "status": "PENDING_APPROVAL",
+                        "message": "Pre-execution security audit completed. Set approved=true to execute.",
+                        "audit_report": audit_report,
+                    },
+                )
             sandbox_res = await execute_sandbox(
                 client, req.tool_action, req.tool_payload or "", req.approved
             )
+            sandbox_res["audit_report"] = audit_report
 
         if route == "reflex":
             try:

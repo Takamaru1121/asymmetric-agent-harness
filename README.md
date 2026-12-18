@@ -149,3 +149,19 @@ Linux カーネルの OOM Killer ログに対し、`mode: "pipeline_auto"` で�
   "sandbox_result": null
 }
 ```
+
+### 4. ツール実行前の自動セキュリティ監査（Pattern C）
+高リスク操作（`tool_action`）の実行前段階として、上流モデル（`tool_audit`）がペイロードの危険度と副作用を自動評価し、未承認時は監査レポート付きの `409 Conflict` で保留します。
+
+```json
+{
+  "detail": {
+    "status": "PENDING_APPROVAL",
+    "audit_report": {
+      "risk_level": "HIGH",
+      "side_effects": "機密情報（本番DBパスワード）が一時ファイルに平文で書き込まれるリスクがあります。",
+      "recommendation": "REJECT"
+    }
+  }
+}
+```
