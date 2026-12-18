@@ -183,3 +183,11 @@ Linux カーネルの OOM Killer ログに対し、`mode: "pipeline_auto"` で�
 ハーネス本体（`harness`）のコードを書き換えることなく実行ツールを着脱できるよう、`sandbox` 側が保有ツールとリスクレベルを自己申告するディスカバリ API を実装しました。
 
 * **`GET /v1/tools`（`sandbox` 内部公開）** ＆ **`GET /v1/agent/tools`（`harness` 外部公開）**：現在利用可能なツール一覧、リスクレベル（`low` / `high`）、および Human-in-the-Loop 承認要否（`requires_approval`）を動的に取得できます。
+
+## 🧪 テスト駆動リファクタリング ＆ 自動テストスイート（CLI `-t test` / `-t refactor`）
+
+AIによるコード変更時のサイレントな仕様破壊を防ぐため、CLIラッパー（`scripts/agent_cli.py`）に以下のガードレール機能を追加し、`sandbox/runner.py` に対する自動生成テストスイート（`tests/test_runner.py`：9ケース全パス）を整備しました。
+
+* **`agent -t test`**：既存コードの正常系・境界値・セキュリティ拒否挙動を固定する `pytest` コードを自動生成。
+* **`agent -t refactor`**：外部インターフェースや例外挙動を変えず、可読性向上のみを行うリファクタリング案を別ファイル出力用に生成。
+* **テスト実行コマンド**：`PYTHONPATH=sandbox pytest -v tests/test_runner.py`
