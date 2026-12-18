@@ -73,3 +73,40 @@ def list_tools():
             for k, v in TOOL_POLICIES.items()
         ]
     }
+
+import shutil
+import subprocess
+import tempfile
+import os
+
+class HealTestRequest(BaseModel):
+    code: str
+    test_code: str
+
+@app.post("/v1/heal/test")
+def run_isolated_pytest(req: HealTestRequest):
+    tmpdir = tempfile.mkdtemp(prefix="heal_", dir="/tmp")
+    try:
+        with open(os.path.join(tmpdir, "target.py"), "w", encoding="utf-8") as f:
+            f.write(req.code)
+        with open(os.path.join(tmpdir, "test_target.py"), "w", encoding="utf-8") as f:
+            f.write(req.test_code)
+        env = os.environ.copy()
+        env["PYTHONPATH"] = tmpdir
+        res = subprocess.run(
+            ["pytest", "-q", "test_target.py"],
+            cwd=tmpdir,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        return {
+            "passed": res.returncode == 0,
+            "exit_code": res.returncode,
+            "output": (res.stdout + "\n" + res.stderr).strip()[-2000:],
+        }
+    except subprocess.TimeoutExpired:
+        return {"passed": False, "exit_code": -1, "output": "Pytest execution timed out (10s limit)."}
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)

@@ -254,3 +254,50 @@ async def run_agent(req: AgentRunRequest):
         "reply": reply,
         "sandbox_result": sandbox_res,
     }
+
+class HealRequest(BaseModel):
+    code: str
+    test_code: str
+    goal: str = "バグや脆弱性を修正し、すべてのテストをパスさせてください。"
+    max_retries: int = 3
+
+@app.post("/v1/agent/heal")
+async def heal_code(req: HealRequest):
+    start = time.perf_counter()
+    current_code = req.code
+    last_error = ""
+    sys_prompt = "あなたは熟練のソフトウェアエンジニアです。Markdownのコードブロック記号（```）や解説文を一切含めず、修正後の純粋なPythonコードのみを出力してください。"
+
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        for attempt in range(1, min(req.max_retries, 5) + 1):
+            err_ctx = f"\n\n【前回のpytest失敗ログ（これを必ず解消すること）】\n{last_error}" if last_error else ""
+            user_prompt = f"目標: {req.goal}\n\n【現在のコード (target.py)】\n{current_code}\n\n【テストコード (test_target.py)】\n{req.test_code}{err_ctx}"
+            raw_reply = await asyncio.wait_for(
+                call_proxy(client, "claude", sys_prompt, user_prompt),
+                timeout=TIMEOUT_ARCHITECT_SEC,
+            )
+            candidate = raw_reply.strip()
+            if candidate.startswith("```"):
+                lines = candidate.splitlines()
+                candidate = "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:])
+
+            test_res = await client.post(
+                "http://sandbox:8002/v1/heal/test",
+                json={"code": candidate, "test_code": req.test_code},
+            )
+            result = test_res.json()
+            if result.get("passed"):
+                return {
+                    "status": "healed",
+                    "attempts": attempt,
+                    "healed_code": candidate,
+                    "test_output": result.get("output", ""),
+                    "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+                }
+            current_code = candidate
+            last_error = result.get("output", "Unknown test failure")
+
+    raise HTTPException(
+        status_code=422,
+        detail={"status": "failed", "attempts": req.max_retries, "last_error": last_error},
+    )
