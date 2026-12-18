@@ -57,8 +57,10 @@ def main():
 
     # テンプレート利用時でmode未指定(auto)なら、大量データはpipeline_autoへ誘導
     mode = args.mode
-    if args.template in ("incident", "review", "fix", "test", "refactor") and mode == "auto" and context_data:
+    if args.template in ("incident", "review") and mode == "auto" and context_data:
         mode = "pipeline_auto"
+    elif args.template in ("fix", "test", "refactor") and mode == "auto":
+        mode = "architect_audit"
 
     payload = json.dumps({
         "prompt": full_prompt,
@@ -74,8 +76,13 @@ def main():
             data = json.loads(res.read().decode("utf-8"))
             sess_info = f" | Session: {data['session_id']}" if data.get("session_id") else ""
             tpl_info = f" | Template: {args.template}" if args.template else ""
-            print(f"\n--- [Route: {data['route']}{tpl_info}{sess_info} | {data['latency_ms']} ms] ---\n")
-            print(data["reply"])
+            if sys.stdout.isatty():
+                print(f"\n--- [Route: {data['route']}{tpl_info}{sess_info} | {data['latency_ms']} ms] ---\n")
+            reply = data["reply"].strip()
+            if args.template in ("fix", "test", "refactor") and reply.startswith("```"):
+                lines = reply.splitlines()
+                reply = "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:])
+            print(reply)
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
