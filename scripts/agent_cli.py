@@ -29,6 +29,8 @@ TEMPLATES = {
     "daily": "入力メモをもとに、エンジニア向け日報形式で【本日の実施事項】【得られた知見・課題】【明日の予定】に整理してください。",
     "review": "入力された設定ファイルやコードに対し、セキュリティリスク・障害要因・改善ポイントを厳格にレビューしてください。",
     "fix": "入力された設定ファイルやコードのセキュリティ脆弱性・不備を修正した完全なコードのみを出力してください。Markdownのコードブロック記号（```）や解説文は一切含めず、そのままファイルとして保存できる純粋なテキストのみを返してください。",
+    "test": "入力されたコードの現在の外部仕様・正常系・境界値・例外挙動を保証するpytest用テストコードのみを出力してください。外部APIやDBはモック化し、Markdownのコードブロック記号（```）や解説文は一切含めずそのまま保存できる純粋なPythonコードのみを返してください。",
+    "refactor": "入力されたコードの外部インターフェース・戻り値・例外挙動・仕様は一切変更せず、関数分割・重複排除・型ヒント付与・可読性向上のみを行った完全なコードのみを出力してください。Markdownのコードブロック記号（```）や解説文は一切含めず、そのままファイルとして保存できる純粋なコードのみを返してください。",
 }
 
 def main():
@@ -55,7 +57,7 @@ def main():
 
     # テンプレート利用時でmode未指定(auto)なら、大量データはpipeline_autoへ誘導
     mode = args.mode
-    if args.template in ("incident", "review", "fix") and mode == "auto" and context_data:
+    if args.template in ("incident", "review", "fix", "test", "refactor") and mode == "auto" and context_data:
         mode = "pipeline_auto"
 
     payload = json.dumps({
