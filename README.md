@@ -67,7 +67,10 @@ export GEMINI_API_KEY="your_api_key_here"
 docker compose up -d --build
 
 # 4. CLIからの対話実行（セッションID指定）
-python3 cli.py --session-id demo-01 "直近のシステムログからエラー原因を分析してください"
+python3 scripts/agent_cli.py -s demo-01 "直近のシステムログからエラー原因を分析してください"
+
+# 5. ワンコマンド自己診断・再現性テストの実行
+./scripts/self_check.sh
 ```
 
 ## 5. ✅ 環境再現性・可搬性（Portability & Reproducibility）の検証実績
