@@ -28,6 +28,7 @@ TEMPLATES = {
     "ticket": "入力内容をもとに、課題管理ツールにそのまま起票できる形式で【タイトル】【背景・事象】【対応方針】【完了条件（DoD）】を作成してください。",
     "daily": "入力メモをもとに、エンジニア向け日報形式で【本日の実施事項】【得られた知見・課題】【明日の予定】に整理してください。",
     "review": "入力された設定ファイルやコードに対し、セキュリティリスク・障害要因・改善ポイントを厳格にレビューしてください。",
+    "fix": "入力された設定ファイルやコードのセキュリティ脆弱性・不備を修正した完全なコードのみを出力してください。Markdownのコードブロック記号（```）や解説文は一切含めず、そのままファイルとして保存できる純粋なテキストのみを返してください。",
 }
 
 def main():
@@ -54,7 +55,7 @@ def main():
 
     # テンプレート利用時でmode未指定(auto)なら、大量データはpipeline_autoへ誘導
     mode = args.mode
-    if args.template in ("incident", "review") and mode == "auto" and context_data:
+    if args.template in ("incident", "review", "fix") and mode == "auto" and context_data:
         mode = "pipeline_auto"
 
     payload = json.dumps({
