@@ -4,6 +4,23 @@ import json
 import sys
 import urllib.request
 
+import os, subprocess, time, urllib.error
+
+COMPOSE_FILE = os.path.expanduser("~/asymmetric-agent-harness/docker-compose.yml")
+
+def ensure_harness_running():
+    try:
+        urllib.request.urlopen("http://localhost:8000/", timeout=1.0)
+    except Exception:
+        print("Starting asymmetric-agent-harness containers...", file=sys.stderr)
+        subprocess.run(["docker", "compose", "-f", COMPOSE_FILE, "up", "-d"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(15):
+            try:
+                urllib.request.urlopen("http://localhost:8000/", timeout=1.0)
+                break
+            except Exception:
+                time.sleep(0.5)
+
 API_URL = "http://localhost:8000/v1/agent/run"
 
 TEMPLATES = {
@@ -47,6 +64,7 @@ def main():
         "session_id": args.session
     }).encode("utf-8")
 
+    ensure_harness_running()
     req = urllib.request.Request(API_URL, data=payload, headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=90) as res:
