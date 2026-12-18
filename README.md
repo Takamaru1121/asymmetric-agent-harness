@@ -70,5 +70,13 @@ docker compose up -d --build
 python3 cli.py --session-id demo-01 "直近のシステムログからエラー原因を分析してください"
 ```
 
-## 5. ドキュメント・技術解説
+## 5. ✅ 環境再現性・可搬性（Portability & Reproducibility）の検証実績
+
+第三者の環境やクラウド環境へ展開しても同一のセキュリティ境界・推論パイプラインを再現できるよう、以下の標準化と検証を実施済みです。
+
+* **マルチコンテナ・3ネットワーク閉域分離のコード化**：`docker-compose.yml` にて `frontend_net` / `internal_net` / `external_net` のネットワーク境界と各コンテナ（`harness` / `proxy` / `sandbox`）の依存関係をコード化し、環境差異による意図しない通信経路の発生を排除。
+* **ボリューム・ネットワーク完全削除状態からのクリーン再構築検証済み**：`docker compose down -v` によるボリューム・仮想ネットワーク全消去後のゼロ状態から `docker compose up -d --build` を実行し、全3コンテナの正常起動および分離ネットワーク生成を実機検証済み。
+* **統合テストスイート（`pytest` 9/9）全件パス**：クリーンビルド直後の環境において、サンドボックス実行制御・プロキシ隔離・ルーティング挙動を検証する自動テスト全9件の通過を確認済み。
+
+## 6. ドキュメント・技術解説
 * 設計詳細・アーキテクチャ解説資料: [docs/architecture-brief.html](./docs/architecture-brief.html)（[PDF版](./docs/architecture-brief.pdf)）
