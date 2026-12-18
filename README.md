@@ -1,4 +1,4 @@
-# 🛡️ Asymmetric AI Streaming Agent（汎用エージェント・ハーネス基盤 MVP）
+# 🛡️ Asymmetric Agent Harness（汎用エージェント・ハーネス基盤 MVP）
 
 ローカルLLM（反射系）と商用クラウドAPI（熟慮系）を非同期分離し、**APIキーのプロキシ隔離**と**最小権限サンドボックス実行**を土台側（ハーネス層）で一元制御するAIエージェント実行基盤の最小構成（MVP）です。
 
