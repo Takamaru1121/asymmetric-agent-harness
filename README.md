@@ -15,14 +15,14 @@
 
 ```mermaid
 flowchart LR
-    User(["ユーザー / クライアント"]) -->|"frontend_net"| Harness["harness コンテナ (Port 8000)<br>司令塔・非対称ルーター<br>※APIキー非保持"]
-    Harness -->|"ホスト直結 (低遅延)"| Ollama["Windows Host Ollama<br>(反射系: qwen2.5-coder:7b)"]
-    subgraph Internal ["internal_net (internal: true / 外部インターネット完全遮断)"]
-        Harness -->|"JSON RPC"| Proxy["proxy コンテナ (Port 8001)<br>認証プロキシ・自動フォールバック"]
-        Harness -->|"承認制・監査ログ"| Sandbox["sandbox コンテナ (Port 8002)<br>非root / read_only / cap_drop"]
+    User(["ユーザー"]) -->|"frontend_net"| Harness["harness コンテナ<br>司令塔 (キー非保持)"]
+    Harness -->|"ホスト直結"| Ollama["Windows Host Ollama<br>(反射系: 7B)"]
+    subgraph Internal ["internal_net (閉域・外部遮断)"]
+        Harness -->|"JSON RPC"| Proxy["proxy コンテナ<br>認証プロキシ・自動切替"]
+        Harness -->|"承認フロー"| Sandbox["sandbox コンテナ<br>非root / read_only"]
     end
-    Proxy -->|"external_net<br>1. 大容量圧縮・抽出"| Worker(["下流ワーカー API<br>(Gemini)"])
-    Proxy -->|"external_net<br>2. 設計・監査"| Architect(["上流アーキテクト API<br>(Claude / Gemini切替)"])
+    Proxy -->|"1. 圧縮・抽出"| Worker(["下流ワーカー<br>(Gemini)"])
+    Proxy -->|"2. 設計・監査"| Architect(["上流アーキテクト<br>(Claude / Gemini)"])
 ```
 
 ### コンテナ・ネットワークの役割分担
