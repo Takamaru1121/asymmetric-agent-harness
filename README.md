@@ -15,16 +15,14 @@
 
 ```mermaid
 flowchart LR
-    User(["ユーザー / クライアント"]) -->|"frontend_net"| Harness["harness コンテナ<br>(司令塔・非対称ルーター)<br>※APIキー非保持"]
-    
+    User(["ユーザー / クライアント"]) -->|"frontend_net"| Harness["harness コンテナ (Port 8000)<br>司令塔・非対称ルーター<br>※APIキー非保持"]
     Harness -->|"ホスト直結 (低遅延)"| Ollama["Windows Host Ollama<br>(反射系: qwen2.5-coder:7b)"]
-    
     subgraph Internal ["internal_net (internal: true / 外部インターネット完全遮断)"]
-        Harness -->|"JSON RPC"| Proxy["proxy コンテナ<br>(認証プロキシ・金庫番)"]
-        Harness -->|"承認制・監査ログ"| Sandbox["sandbox コンテナ<br>(非root / read_only / cap_drop)"]
+        Harness -->|"JSON RPC"| Proxy["proxy コンテナ (Port 8001)<br>認証プロキシ・自動フォールバック"]
+        Harness -->|"承認制・監査ログ"| Sandbox["sandbox コンテナ (Port 8002)<br>非root / read_only / cap_drop"]
     end
-    
-    Proxy -->|"external_net<br>(APIキー付与)"| CloudAPI(["商用クラウドAPI<br>(Gemini / Claude 等)"])
+    Proxy -->|"external_net<br>1. 大容量圧縮・抽出"| Worker(["下流ワーカー API<br>(Gemini)"])
+    Proxy -->|"external_net<br>2. 設計・監査"| Architect(["上流アーキテクト API<br>(Claude / Gemini切替)"])
 ```
 
 ### コンテナ・ネットワークの役割分担
