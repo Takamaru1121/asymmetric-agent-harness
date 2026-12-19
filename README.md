@@ -15,20 +15,31 @@
 本システムは、タスクの機密性と負荷に応じて「ホスト側ローカルLLM（Ollama）」と「外部商用API（Gemini API）」を動的に切り替える **2段階パイプライン** を採用しています。さらに、エージェントが実行するコマンドや外部通信を Docker 内部ネットワーク・プロキシ・サンドボックスによって完全に隔離しています。
 
 ```mermaid
-flowchart LR
-    User([User / CLI]) <-->|session_id / State| Harness[Agent Harness Container]
-    
-    subgraph Host [Host Environment]
-        Ollama[Local Ollama LLM]
-    end
-    
-    subgraph IsolatedNet [Docker Internal Network]
-        Harness <-->|Filtered Traffic| Proxy[Egress Control Proxy]
-        Harness <-->|Command Exec| Sandbox[Isolated Sandbox]
+flowchart TB
+    subgraph Client ["外部受付・開発環境 (Host / IDE)"]
+        User["CLI / VSCode (Continue)"]
+        Ollama["Local Ollama (Reflex / 14B)"]
     end
 
-    Harness <-->|機密・軽量タスク| Ollama
-    Proxy <-->|高負荷・高度推論 / API Key| Gemini[Commercial LLM API]
+    subgraph Net1 ["1. frontend_net (受付網)"]
+        Harness["Harness Container<br/>(ルーティング / 状態管理)"]
+    end
+
+    subgraph Net2 ["2. internal_net (internal: true / 外部遮断・内部制御網)"]
+        Proxy["Egress Proxy Container<br/>(APIキー保持・秘匿隔離)"]
+        Sandbox["Isolated Sandbox Container<br/>(gVisor runsc / 非root / read_only)"]
+    end
+
+    subgraph Net3 ["3. external_net (外部API通信専用網)"]
+        CloudAPI["Commercial LLM API<br/>(Gemini / Claude)"]
+    end
+
+    User <-->|"HTTP / OpenAI互換"| Harness
+    Harness <-->|"機密・即応タスク"| Ollama
+    Harness <-->|"推論依頼 (キーなし)"| Proxy
+    Harness <-->|"承認済コマンド実行"| Sandbox
+    Proxy <-->|"HTTPS (APIキー付与)"| CloudAPI
+    Sandbox -.-x|"外部通信遮断 (Exfiltration防止)"| CloudAPI
 ```
 
 ## 2. 主な特徴と実装機能
