@@ -1,5 +1,7 @@
 import asyncio
 from collections import deque
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -12,8 +14,9 @@ from fastapi import HTTPException
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 ALERT_WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL", "")
+SESSION_HMAC_SECRET = os.getenv("SESSION_HMAC_SECRET", "harness-internal-hmac-key-v1").encode()
 
-ALLOWED_HOSTS = {"anthropic.com", "googleapis.com"}
+ALLOWED_HOSTS = {"https://anthropic.com", "https://googleapis.com"}
 MAX_CONCURRENCY = int(os.getenv("PROXY_MAX_CONCURRENCY", "4"))
 MAX_RPM = int(os.getenv("PROXY_MAX_RPM", "30"))
 MAX_TPM = int(os.getenv("PROXY_MAX_TPM", "100000"))
@@ -38,6 +41,8 @@ STATE: dict[str, Any] = {
     "cumulative_tokens": 0,
     "cumulative_cost_usd": 0.0,
     "blocked_dlp_count": 0,
+    "sessions": {},          # sid -> {"score": float, "last_ts": float, "ban_until": float, "events": deque}
+    "global_events": deque(), # (ts, sid, event_type) for cross-session correlation
 }
 
 SECRET_PATTERNS = [
@@ -47,6 +52,16 @@ SECRET_PATTERNS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"(?i)(api_key|secret|password|token)\s*[:=]\s*['\"]?[A-Za-z0-9\-_]{12,}['\"]?"),
 ]
+
+# --- 1. HMAC 署名付きセッショントークン検証（成りすましBAN誘導DoSの防止） ---
+def verify_session_token(token: str | None) -> str:
+    if not token or "." not in token:
+        raise HTTPException(status_code=401, detail="Missing or malformed signed session token")
+    sid, sig = token.rsplit(".", 1)
+    expected = hmac.new(SESSION_HMAC_SECRET, sid.encode(), hashlib.sha256).hexdigest()[:24]
+    if not hmac.compare_digest(sig, expected):
+        raise HTTPException(status_code=401, detail="Invalid session HMAC signature (spoofing blocked)")
+    return sid
 
 def redact_secrets(text: str) -> str:
     if not text:
@@ -83,6 +98,22 @@ def prune_windows(now: float) -> tuple[int, int]:
         STATE["tpm_window"].popleft()
     return len(STATE["rpm_window"]), sum(t for _, t in STATE["tpm_window"])
 
+def record_audit_incident(event_type: str, detail: str, sample: str = "", sid: str = "") -> dict[str, Any]:
+    entry = {
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "session_id": sid,
+        "event_type": event_type,
+        "detail": redact_secrets(detail),
+        "sanitized_preview": redact_secrets(sample[:200]),
+        "cumulative_cost_usd": round(STATE["cumulative_cost_usd"], 6),
+    }
+    try:
+        with open(AUDIT_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    return entry
+
 async def notify_admin(event_type: str, summary: str) -> None:
     if not ALERT_WEBHOOK_URL:
         return
@@ -92,50 +123,104 @@ async def notify_admin(event_type: str, summary: str) -> None:
     except Exception:
         pass
 
-def record_audit_incident(event_type: str, detail: str, sample: str = "") -> dict[str, Any]:
-    entry = {
-        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "event_type": event_type,
-        "detail": redact_secrets(detail),
-        "sanitized_preview": redact_secrets(sample[:200]),
-        "cumulative_cost_usd": round(STATE["cumulative_cost_usd"], 6),
-        "cumulative_tokens": STATE["cumulative_tokens"],
-    }
-    try:
-        with open(AUDIT_LOG_PATH, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
-    return entry
-
-def get_status() -> dict[str, Any]:
-    cur_rpm, cur_tpm = prune_windows(time.time())
-    return {
-        "killed": STATE["killed"],
-        "kill_reason": STATE["kill_reason"],
-        "killed_at": STATE["killed_at"],
-        "rpm": {"current": cur_rpm, "limit": MAX_RPM},
-        "tpm": {"current": cur_tpm, "limit": MAX_TPM},
-        "cost_usd": {"cumulative": round(STATE["cumulative_cost_usd"], 6), "budget_limit": MAX_BUDGET_USD},
-        "concurrency": {"limit": MAX_CONCURRENCY, "available": SEMAPHORE._value},
-        "blocked_dlp_count": STATE["blocked_dlp_count"],
-        "allowed_destinations": sorted(ALLOWED_HOSTS),
-    }
-
-async def trigger_kill_switch(reason: str, sample: str = "") -> dict[str, Any]:
+async def trigger_kill_switch(reason: str, sample: str = "", sid: str = "") -> dict[str, Any]:
     if not STATE["killed"]:
         STATE["killed"] = True
         STATE["kill_reason"] = redact_secrets(reason)
         STATE["killed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        entry = record_audit_incident("EMERGENCY_KILL_SWITCH", reason, sample)
-        await notify_admin("EMERGENCY_KILL_SWITCH", f"{entry['detail']} | Cost: ${entry['cumulative_cost_usd']}")
+        entry = record_audit_incident("EMERGENCY_KILL_SWITCH", reason, sample, sid)
+        await notify_admin("EMERGENCY_KILL_SWITCH", f"{entry['detail']} | Session: {sid}")
     return get_status()
+
+# --- 2. リスクスコア（時間減衰）＋ 二次相関エンジン ＋ 段階的BAN ---
+def _get_session_rec(sid: str, now: float) -> dict[str, Any]:
+    rec = STATE["sessions"].setdefault(
+        sid, {"score": 0.0, "last_ts": now, "ban_until": 0.0, "permanent_ban": False, "events": deque(maxlen=20)}
+    )
+    elapsed_min = max(0.0, (now - rec["last_ts"]) / 60.0)
+    if not rec["permanent_ban"] and elapsed_min > 0:
+        rec["score"] = max(0.0, rec["score"] - elapsed_min * 5.0)  # 5点/分の自然減衰
+    rec["last_ts"] = now
+    return rec
+
+async def record_security_event(sid: str, event_type: str, base_points: float, detail: str = "", sample: str = "") -> dict[str, Any]:
+    now = time.time()
+    rec = _get_session_rec(sid, now)
+    bonus = 0.0
+    corr_reasons = []
+
+    # 相関ルールA: 偵察/監査拒否(SANDBOX_REJECT) -> 60秒以内の外部送信/DLP(DLP_VIOLATION/LARGE_EGRESS)
+    recent_types = [et for ts, et in rec["events"] if now - ts <= 60.0]
+    if event_type in ("DLP_VIOLATION", "LARGE_EGRESS") and "SANDBOX_REJECT" in recent_types:
+        bonus += 50.0
+        corr_reasons.append("CORR_RECON_TO_EXFIL(+50)")
+
+    # 相関ルールB: 同一セッションで120秒以内の連続異常試行 (Jailbreak試行錯誤)
+    if len([ts for ts, _ in rec["events"] if now - ts <= 120.0]) >= 2:
+        bonus += 30.0
+        corr_reasons.append("CORR_RAPID_ANOMALY_BURST(+30)")
+
+    rec["events"].append((now, event_type))
+    STATE["global_events"].append((now, sid, event_type))
+    while STATE["global_events"] and now - STATE["global_events"][0][0] > 180.0:
+        STATE["global_events"].popleft()
+
+    # 相関ルールC: 3分以内に3つ以上の異なるセッションから同一種別の異常 (分散攻撃相関)
+    distinct_sids = {s for _, s, et in STATE["global_events"] if et == event_type}
+    if len(distinct_sids) >= 3:
+        await trigger_kill_switch(f"Cross-session distributed anomaly burst: {event_type}", sample, sid)
+
+    rec["score"] += base_points + bonus
+    score = rec["score"]
+    corr_tag = f" | Correlation: {','.join(corr_reasons)}" if corr_reasons else ""
+
+    # 段階的BAN判定 (Stage 1: 30+, Stage 2: 60+, Stage 3: 100+)
+    if score >= 100.0:
+        rec["permanent_ban"] = True
+        record_audit_incident("STAGE3_PERMANENT_BAN", f"Score={score:.1f} ({event_type}){corr_tag}", sample, sid)
+        await trigger_kill_switch(f"Session {sid} reached Stage 3 Hard Kill (Score={score:.1f}){corr_tag}", sample, sid)
+    elif score >= 60.0:
+        rec["ban_until"] = max(rec["ban_until"], now + 900.0)  # 15分一時隔離
+        record_audit_incident("STAGE2_SESSION_QUARANTINE", f"Score={score:.1f} ({event_type}){corr_tag}", sample, sid)
+    elif score >= 30.0:
+        record_audit_incident("STAGE1_THROTTLE_DOWNGRADE", f"Score={score:.1f} ({event_type}){corr_tag}", sample, sid)
+
+    return {"session_id": sid, "score": round(score, 1), "stage": get_session_stage(sid), "correlation": corr_reasons}
+
+def get_session_stage(sid: str) -> str:
+    now = time.time()
+    rec = _get_session_rec(sid, now)
+    if rec["permanent_ban"] or rec["score"] >= 100.0:
+        return "STAGE3_PERMANENT_BAN"
+    if rec["ban_until"] > now or rec["score"] >= 60.0:
+        return "STAGE2_QUARANTINED"
+    if rec["score"] >= 30.0:
+        return "STAGE1_THROTTLED"
+    return "NORMAL"
+
+def get_status() -> dict[str, Any]:
+    cur_rpm, cur_tpm = prune_windows(time.time())
+    sessions_summary = {
+        sid: {"score": round(_get_session_rec(sid, time.time())["score"], 1), "stage": get_session_stage(sid)}
+        for sid in STATE["sessions"]
+    }
+    return {
+        "killed": STATE["killed"],
+        "kill_reason": STATE["kill_reason"],
+        "rpm": {"current": cur_rpm, "limit": MAX_RPM},
+        "tpm": {"current": cur_tpm, "limit": MAX_TPM},
+        "cost_usd": {"cumulative": round(STATE["cumulative_cost_usd"], 6), "budget_limit": MAX_BUDGET_USD},
+        "blocked_dlp_count": STATE["blocked_dlp_count"],
+        "sessions": sessions_summary,
+    }
 
 def reset_kill_switch() -> dict[str, Any]:
     STATE["killed"] = False
     STATE["kill_reason"] = None
     STATE["killed_at"] = None
-    record_audit_incident("KILL_SWITCH_RESET", "Operator reset kill switch")
+    STATE["sessions"].clear()
+    STATE["global_events"].clear()
+    record_audit_incident("KILL_SWITCH_RESET", "Operator reset kill switch and session scores")
     return get_status()
 
 def read_incidents(limit: int = 20) -> list[dict[str, Any]]:

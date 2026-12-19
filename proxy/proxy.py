@@ -1,12 +1,11 @@
-import os
+import asyncio
 import time
-from typing import Any
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 import governance as gov
 
-app = FastAPI(title="Asymmetric Auth & Governance Proxy", version="1.0.0")
+app = FastAPI(title="Asymmetric Auth & Governance Proxy", version="1.1.0")
 
 ANTHROPIC_ENDPOINT = "https://" + ".".join(["api", "anthropic", "com"]) + "/v1/messages"
 GEMINI_API_BASE = "https://" + ".".join(["generativelanguage", "googleapis", "com"]) + "/v1beta/models"
@@ -20,6 +19,12 @@ class ProxyInvokeRequest(BaseModel):
 
 class KillRequest(BaseModel):
     reason: str = "Manual emergency kill switch activated"
+
+class SecurityEventRequest(BaseModel):
+    session_token: str
+    event_type: str
+    points: float = 25.0
+    detail: str = ""
 
 @app.get("/v1/governance/status")
 def governance_status():
@@ -37,27 +42,50 @@ def governance_reset():
 def governance_incidents(limit: int = 20):
     return {"incidents": gov.read_incidents(limit)}
 
+@app.post("/v1/governance/event")
+async def governance_report_event(req: SecurityEventRequest):
+    sid = gov.verify_session_token(req.session_token)
+    return await gov.record_security_event(sid, req.event_type, req.points, req.detail)
+
 @app.post("/v1/llm/invoke")
-async def invoke_llm(req: ProxyInvokeRequest):
+async def invoke_llm(req: ProxyInvokeRequest, x_session_token: str | None = Header(default=None)):
     if gov.STATE["killed"]:
         raise HTTPException(status_code=503, detail={"status": "KILLED", "reason": gov.STATE["kill_reason"]})
 
+    # 1. HMAC 署名付きセッショントークン検証 & 段階的BAN状態チェック
+    sid = gov.verify_session_token(x_session_token)
+    stage = gov.get_session_stage(sid)
+    if stage in ("STAGE2_QUARANTINED", "STAGE3_PERMANENT_BAN"):
+        raise HTTPException(status_code=403, detail={"status": stage, "session_id": sid})
+    if stage == "STAGE1_THROTTLED":
+        await asyncio.sleep(1.5)  # Tarpit 遅延ペナルティ
+
+    # 2. 送信前 DLP スキャン (違反時はリスクスコア +40 加点 & 相関判定)
     combined = f"{req.system_prompt}\n{req.user_prompt}"
     dlp_hit = gov.check_dlp_violation(combined)
     if dlp_hit:
         gov.STATE["blocked_dlp_count"] += 1
-        gov.record_audit_incident("DLP_EGRESS_BLOCKED", dlp_hit, req.user_prompt)
-        raise HTTPException(status_code=403, detail=f"DLP Policy Violation: {dlp_hit}")
+        eval_res = await gov.record_security_event(sid, "DLP_VIOLATION", 40.0, dlp_hit, req.user_prompt)
+        raise HTTPException(status_code=403, detail={"error": dlp_hit, "risk": eval_res})
 
+    # 3. 大容量外部送信 (2000文字超) も相関検知イベントとして記録
+    if len(combined) > 2000:
+        await gov.record_security_event(sid, "LARGE_EGRESS", 10.0, "Large external prompt payload", req.user_prompt)
+        if gov.get_session_stage(sid) in ("STAGE2_QUARANTINED", "STAGE3_PERMANENT_BAN"):
+            raise HTTPException(status_code=403, detail={"status": gov.get_session_stage(sid), "reason": "Correlation triggered"})
+
+    # 4. Cost 独立監視 & RPM/TPM 制限
     if gov.STATE["cumulative_cost_usd"] >= gov.MAX_BUDGET_USD:
-        await gov.trigger_kill_switch(f"Budget cap exceeded (${gov.STATE['cumulative_cost_usd']:.4f})", req.user_prompt)
+        await gov.trigger_kill_switch(f"Budget cap exceeded (${gov.STATE['cumulative_cost_usd']:.4f})", req.user_prompt, sid)
         raise HTTPException(status_code=503, detail="Emergency Kill Switch: Budget cap exceeded.")
 
     cur_rpm, cur_tpm = gov.prune_windows(time.time())
     in_tok = gov.estimate_tokens(combined)
     if cur_rpm >= gov.MAX_RPM:
+        await gov.record_security_event(sid, "RATE_LIMIT_EXCEEDED", 15.0, "RPM limit exceeded")
         raise HTTPException(status_code=429, detail=f"RPM limit exceeded: {cur_rpm}/{gov.MAX_RPM}")
     if cur_tpm + in_tok > gov.MAX_TPM:
+        await gov.record_security_event(sid, "RATE_LIMIT_EXCEEDED", 15.0, "TPM limit exceeded")
         raise HTTPException(status_code=429, detail=f"TPM limit exceeded: {cur_tpm + in_tok}/{gov.MAX_TPM}")
 
     async with gov.SEMAPHORE:
@@ -67,7 +95,7 @@ async def invoke_llm(req: ProxyInvokeRequest):
                     if gov.GEMINI_API_KEY:
                         req.provider = "gemini"
                         req.model = req.model or "gemini-2.5-flash"
-                        return await invoke_llm(req)
+                        return await invoke_llm(req, x_session_token=x_session_token)
                     reply = f"[Mock Claude監査] 上流レビュー完了: {req.user_prompt[:60]}..."
                     gov.record_usage("mock-claude", in_tok, gov.estimate_tokens(reply))
                     return {"provider": "claude", "model": "mock-claude", "text": reply}

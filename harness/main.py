@@ -1,6 +1,9 @@
 from collections import deque
 import asyncio
+import hashlib
+import hmac
 import json
+import os
 import re
 import time
 from typing import Any
@@ -17,6 +20,12 @@ def health_check():
 
 # --- 内部エンドポイント設定 ---
 PROXY_URL = "http://proxy:8001/v1/llm/invoke"
+SESSION_HMAC_SECRET = os.getenv("SESSION_HMAC_SECRET", "harness-internal-hmac-key-v1").encode()
+
+def sign_session_token(session_id: str | None) -> str:
+    sid = session_id or "default-session"
+    sig = hmac.new(SESSION_HMAC_SECRET, sid.encode(), hashlib.sha256).hexdigest()[:24]
+    return f"{sid}.{sig}"
 SANDBOX_URL = "http://sandbox:8002/execute"
 OLLAMA_URL = "http://" + "host.docker.internal:11434/api/generate"
 
@@ -106,10 +115,12 @@ async def call_proxy(
     system_prompt: str,
     user_prompt: str,
     json_mode: bool = False,
+    session_id: str | None = None,
 ) -> str:
     try:
         res = await client.post(
             PROXY_URL,
+            headers={"X-Session-Token": sign_session_token(session_id)},
             json={
                 "provider": provider,
                 "system_prompt": system_prompt,
@@ -176,6 +187,8 @@ async def run_agent(req: AgentRunRequest):
             audit_report = await audit_tool_action(
                 client, req.tool_action, req.tool_payload or ""
             )
+            if audit_report.get("risk_level") == "HIGH" or audit_report.get("recommendation") == "REJECT":
+                await client.post("http://proxy:8001/v1/governance/event", json={"session_token": sign_session_token(req.session_id), "event_type": "SANDBOX_REJECT", "points": 25.0, "detail": str(audit_report)})
             if not req.approved:
                 raise HTTPException(
                     status_code=409,
@@ -207,7 +220,7 @@ async def run_agent(req: AgentRunRequest):
         elif route == "worker_heavy":
             try:
                 reply = await asyncio.wait_for(
-                    call_proxy(client, "gemini", PROMPTS["worker_heavy"], f"指示:\n{effective_prompt}\n\n対象データ:\n{req.context_data}"),
+                    call_proxy(client, "gemini", PROMPTS["worker_heavy"], f"指示:\n{effective_prompt}\n\n対象データ:\n{req.context_data}", session_id=req.session_id),
                     timeout=TIMEOUT_WORKER_SEC,
                 )
             except asyncio.TimeoutError:
@@ -216,7 +229,7 @@ async def run_agent(req: AgentRunRequest):
         elif route == "architect_audit":
             try:
                 reply = await asyncio.wait_for(
-                    call_proxy(client, "claude", PROMPTS["architect_audit"], f"指示:\n{effective_prompt}\n\n補足情報:\n{req.context_data}"),
+                    call_proxy(client, "claude", PROMPTS["architect_audit"], f"指示:\n{effective_prompt}\n\n補足情報:\n{req.context_data}", session_id=req.session_id),
                     timeout=TIMEOUT_ARCHITECT_SEC,
                 )
             except asyncio.TimeoutError:
@@ -225,7 +238,7 @@ async def run_agent(req: AgentRunRequest):
         elif route == "pipeline_auto":
             try:
                 compressed_raw = await asyncio.wait_for(
-                    call_proxy(client, "gemini", PROMPTS["pipeline_worker"], f"目的: {effective_prompt}\n\n生データ:\n{req.context_data}", json_mode=True),
+                    call_proxy(client, "gemini", PROMPTS["pipeline_worker"], f"目的: {effective_prompt}\n\n生データ:\n{req.context_data}", json_mode=True, session_id=req.session_id),
                     timeout=TIMEOUT_WORKER_SEC,
                 )
             except asyncio.TimeoutError:
@@ -233,7 +246,7 @@ async def run_agent(req: AgentRunRequest):
             intermediate = safe_parse_json(compressed_raw)
             try:
                 reply = await asyncio.wait_for(
-                    call_proxy(client, "claude", PROMPTS["pipeline_architect"], f"元の依頼: {effective_prompt}\n\n下流ワーカーからの抽出JSON:\n{compressed_raw}"),
+                    call_proxy(client, "claude", PROMPTS["pipeline_architect"], f"元の依頼: {effective_prompt}\n\n下流ワーカーからの抽出JSON:\n{compressed_raw}", session_id=req.session_id),
                     timeout=TIMEOUT_ARCHITECT_SEC,
                 )
             except asyncio.TimeoutError:
