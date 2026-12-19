@@ -32,6 +32,7 @@ services:
   # 3. 最小権限サンドボックス（非root・読み取り専用・外部通信完全遮断でツール実行）
   sandbox:
     build: ./sandbox
+    runtime: ${SANDBOX_RUNTIME:-runc}
     user: "1000:1000"
     read_only: true
     tmpfs:
