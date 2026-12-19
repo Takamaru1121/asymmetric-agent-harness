@@ -6,6 +6,7 @@ import time
 from typing import Any
 import httpx
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 app = FastAPI(title="Asymmetric Agent Harness", version="0.3.0")
@@ -301,3 +302,93 @@ async def heal_code(req: HealRequest):
         status_code=422,
         detail={"status": "failed", "attempts": req.max_retries, "last_error": last_error},
     )
+
+
+# --- OpenAI互換エンドポイント（VSCode Continue / Cline 連携用） ---
+class OpenAIMessage(BaseModel):
+    role: str
+    content: Any
+
+class OpenAIChatRequest(BaseModel):
+    model: str = "harness-auto"
+    messages: list[OpenAIMessage]
+    stream: bool = False
+    temperature: float | None = None
+
+@app.get("/v1/models")
+def list_openai_models():
+    now = int(time.time())
+    return {
+        "object": "list",
+        "data": [
+            {"id": "harness-auto", "object": "model", "created": now, "owned_by": "asymmetric-harness"},
+            {"id": "harness-reflex", "object": "model", "created": now, "owned_by": "asymmetric-harness"},
+            {"id": "harness-architect", "object": "model", "created": now, "owned_by": "asymmetric-harness"},
+            {"id": "harness-pipeline", "object": "model", "created": now, "owned_by": "asymmetric-harness"},
+        ],
+    }
+
+@app.post("/v1/chat/completions")
+async def openai_chat_completions(req: OpenAIChatRequest):
+    mode_map = {
+        "harness-auto": "auto",
+        "harness-reflex": "reflex",
+        "harness-architect": "architect_audit",
+        "harness-pipeline": "pipeline_auto",
+    }
+    mode = mode_map.get(req.model, "auto")
+    user_msgs = [
+        m.content if isinstance(m.content, str) else json.dumps(m.content, ensure_ascii=False)
+        for m in req.messages if m.role == "user"
+    ]
+    sys_msgs = [
+        m.content if isinstance(m.content, str) else json.dumps(m.content, ensure_ascii=False)
+        for m in req.messages if m.role == "system"
+    ]
+    latest_prompt = user_msgs[-1] if user_msgs else ""
+    context_parts = []
+    if sys_msgs:
+        context_parts.append("【System Instruction】\n" + "\n".join(sys_msgs))
+    if len(user_msgs) > 1:
+        context_parts.append("【Prior Context】\n" + "\n".join(user_msgs[:-1]))
+    context_data = "\n\n".join(context_parts)
+
+    agent_res = await run_agent(
+        AgentRunRequest(prompt=latest_prompt, mode=mode, context_data=context_data, session_id="ide-bridge")
+    )
+    reply_text = agent_res["reply"]
+    comp_id = f"chatcmpl-{int(time.time() * 1000)}"
+    created = int(time.time())
+
+    if req.stream:
+        async def event_stream():
+            chunk = {
+                "id": comp_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": req.model,
+                "choices": [{"index": 0, "delta": {"role": "assistant", "content": reply_text}, "finish_reason": None}],
+            }
+            yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+            done_chunk = {
+                "id": comp_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": req.model,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            }
+            yield f"data: {json.dumps(done_chunk, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+    return {
+        "id": comp_id,
+        "object": "chat.completion",
+        "created": created,
+        "model": req.model,
+        "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": reply_text}, "finish_reason": "stop"}
+        ],
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
