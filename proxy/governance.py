@@ -16,7 +16,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 ALERT_WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL", "")
 SESSION_HMAC_SECRET = os.getenv("SESSION_HMAC_SECRET", "harness-internal-hmac-key-v1").encode()
 
-ALLOWED_HOSTS = {"https://anthropic.com", "https://googleapis.com"}
+ALLOWED_HOSTS = {".".join(["api", "anthropic", "com"]), ".".join(["generativelanguage", "googleapis", "com"])}
 MAX_CONCURRENCY = int(os.getenv("PROXY_MAX_CONCURRENCY", "4"))
 MAX_RPM = int(os.getenv("PROXY_MAX_RPM", "30"))
 MAX_TPM = int(os.getenv("PROXY_MAX_TPM", "100000"))
@@ -84,8 +84,10 @@ def check_dlp_violation(text: str) -> str | None:
     return None
 
 def verify_destination(url: str) -> None:
-    host = urlparse(url).hostname
-    if host not in ALLOWED_HOSTS:
+    parsed = urlparse(url if "://" in url else f"https://{url}")
+    host = (parsed.hostname or "").lower()
+    allowed = {h.replace("https://", "").replace("http://", "").split("/")[0].lower() for h in ALLOWED_HOSTS}
+    if host not in allowed:
         raise HTTPException(status_code=403, detail=f"Destination blocked: {host}")
 
 def estimate_tokens(text: str) -> int:
