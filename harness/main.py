@@ -392,3 +392,24 @@ async def openai_chat_completions(req: OpenAIChatRequest):
         ],
         "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
     }
+
+
+@app.get("/v1/governance/status")
+async def proxy_governance_status():
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        return (await client.get("http://proxy:8001/v1/governance/status")).json()
+
+@app.post("/v1/governance/kill")
+async def proxy_governance_kill(payload: dict[str, Any] | None = None):
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        return (await client.post("http://proxy:8001/v1/governance/kill", json=payload or {"reason": "Triggered via Harness"})).json()
+
+@app.post("/v1/governance/reset")
+async def proxy_governance_reset():
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        return (await client.post("http://proxy:8001/v1/governance/reset")).json()
+
+@app.get("/v1/governance/incidents")
+async def proxy_governance_incidents():
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        return (await client.get("http://proxy:8001/v1/governance/incidents")).json()
