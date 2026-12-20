@@ -36,7 +36,7 @@ def log_audit(action: str, status: str, detail: str):
 
 @app.middleware("http")
 async def sb_request_id_middleware(request: Request, call_next):
-    req_id = request.headers.get("X-Request-ID") or f"req-{uuid.uuid4().hex[:12]}"
+    req_id = _safe_req_id(request.headers.get("X-Request-ID", ""))
     _sb_logger.info(f"request_id={req_id} method={request.method} path={request.url.path}")
     response = await call_next(request)
     response.headers["X-Request-ID"] = req_id
@@ -122,3 +122,9 @@ def run_isolated_pytest(req: HealTestRequest):
         return {"passed": False, "exit_code": -1, "output": "Pytest execution timed out (10s limit)."}
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _safe_req_id(incoming: str) -> str:
+    if incoming and len(incoming) <= 64 and incoming.isascii() and incoming.replace("-", "").isalnum():
+        return incoming
+    return f"req-{uuid.uuid4().hex[:12]}"
