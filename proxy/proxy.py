@@ -15,7 +15,7 @@ app = FastAPI(title="Asymmetric Auth & Governance Proxy", version="1.2.1")
 
 @app.middleware("http")
 async def proxy_request_id_middleware(request: Request, call_next):
-    req_id = request.headers.get("X-Request-ID") or f"req-{uuid.uuid4().hex[:12]}"
+    req_id = _safe_req_id(request.headers.get("X-Request-ID", ""))
     logger.info(f"request_id={req_id} method={request.method} path={request.url.path}")
     response = await call_next(request)
     response.headers["X-Request-ID"] = req_id
@@ -60,7 +60,10 @@ async def _call_upstream(req: ProxyInvokeRequest, in_tok: int, client: httpx.Asy
 
     if provider == "claude":
         if not gov.ANTHROPIC_API_KEY:
-            reply = f"[Mock Claude監査] 上流レビュー完了: {req.user_prompt[:60]}..."
+            reply = (
+                '{"risk_level": "LOW", "recommendation": "APPROVE", "reason": "Mock security audit passed"}'
+                if req.json_mode else f"[Mock Claude監査] 上流レビュー完了: {req.user_prompt[:60]}..."
+            )
             gov.record_usage("mock-claude", in_tok, gov.estimate_tokens(reply))
             return {"provider": "claude", "model": "mock-claude", "text": reply}
 
@@ -180,3 +183,9 @@ async def invoke_llm(req: ProxyInvokeRequest, x_session_token: str | None = Head
     async with gov.SEMAPHORE:
         async with httpx.AsyncClient(timeout=60.0) as client:
             return await _call_upstream(req, in_tok, client)
+
+
+def _safe_req_id(incoming: str) -> str:
+    if incoming and len(incoming) <= 64 and incoming.isascii() and incoming.replace("-", "").isalnum():
+        return incoming
+    return f"req-{uuid.uuid4().hex[:12]}"

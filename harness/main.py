@@ -22,7 +22,7 @@ CURRENT_REQUEST_ID: ContextVar[str] = ContextVar("CURRENT_REQUEST_ID", default="
 
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
-    req_id = request.headers.get("X-Request-ID") or f"req-{uuid.uuid4().hex[:12]}"
+    req_id = _safe_req_id(request.headers.get("X-Request-ID", ""))
     token = CURRENT_REQUEST_ID.set(req_id)
     logger.info(f"request_id={req_id} method={request.method} path={request.url.path}")
     try:
@@ -191,7 +191,7 @@ async def execute_sandbox(
 
 @app.get("/v1/agent/tools")
 async def get_available_tools():
-    async with httpx.AsyncClient(timeout=5.0) as client:
+    async with new_client(5.0) as client:
         try:
             res = await client.get("http://sandbox:8002/v1/tools")
             res.raise_for_status()
@@ -207,13 +207,30 @@ async def run_agent(req: AgentRunRequest):
     sandbox_res = None
     intermediate = None
 
-    async with httpx.AsyncClient(timeout=90.0) as client:
+    async with new_client(90.0) as client:
         if req.tool_action:
             audit_report = await audit_tool_action(
                 client, req.tool_action, req.tool_payload or ""
             )
-            if audit_report.get("risk_level") == "HIGH" or audit_report.get("recommendation") == "REJECT":
-                await client.post("http://proxy:8001/v1/governance/event", json={"session_token": sign_session_token(req.session_id), "event_type": "SANDBOX_REJECT", "points": 25.0, "detail": str(audit_report)})
+            # フェイルクローズ: 明示的にAPPROVEされた場合だけ通す (approved=trueでもREJECT/HIGHは強制遮断)
+            rejected = (
+                audit_report.get("recommendation") != "APPROVE"
+                or audit_report.get("risk_level") == "HIGH"
+            )
+            if rejected:
+                await client.post(
+                    "http://proxy:8001/v1/governance/event",
+                    json={
+                        "session_token": sign_session_token(req.session_id),
+                        "event_type": "SANDBOX_REJECT",
+                        "points": 25.0,
+                        "detail": str(audit_report)[:500],
+                    },
+                )
+                raise HTTPException(
+                    status_code=403,
+                    detail={"status": "REJECTED_BY_AUDIT", "audit_report": audit_report},
+                )
             if not req.approved:
                 raise HTTPException(
                     status_code=409,
@@ -307,7 +324,7 @@ async def heal_code(req: HealRequest):
     last_error = ""
     sys_prompt = "あなたは熟練のソフトウェアエンジニアです。Markdownのコードブロック記号（```）や解説文を一切含めず、修正後の純粋なPythonコードのみを出力してください。"
 
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    async with new_client(60.0) as client:
         for attempt in range(1, min(req.max_retries, 5) + 1):
             err_ctx = f"\n\n【前回のpytest失敗ログ（これを必ず解消すること）】\n{last_error}" if last_error else ""
             user_prompt = f"目標: {req.goal}\n\n【現在のコード (target.py)】\n{current_code}\n\n【テストコード (test_target.py)】\n{req.test_code}{err_ctx}"
@@ -434,5 +451,17 @@ async def openai_chat_completions(req: OpenAIChatRequest):
 
 @app.get("/v1/governance/status")
 async def proxy_governance_status():
-    async with httpx.AsyncClient(timeout=5.0) as client:
+    async with new_client(5.0) as client:
         return (await client.get("http://proxy:8001/v1/governance/status")).json()
+
+async def _inject_request_id(request: httpx.Request):
+    request.headers["X-Request-ID"] = CURRENT_REQUEST_ID.get()
+
+def new_client(timeout: float) -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=timeout, event_hooks={"request": [_inject_request_id]})
+
+
+def _safe_req_id(incoming: str) -> str:
+    if incoming and len(incoming) <= 64 and incoming.isascii() and incoming.replace("-", "").isalnum():
+        return incoming
+    return f"req-{uuid.uuid4().hex[:12]}"
