@@ -21,13 +21,42 @@ app = FastAPI(title="Asymmetric Agent Harness", version="0.3.0")
 from contextvars import ContextVar
 CURRENT_REQUEST_ID: ContextVar[str] = ContextVar("CURRENT_REQUEST_ID", default="-")
 
+METRICS: dict[str, Any] = {
+    "total_requests": 0,
+    "routes": {"reflex": 0, "worker_heavy": 0, "architect_audit": 0, "pipeline_auto": 0},
+    "degraded_responses": 0,
+    "tool_executions": 0,
+    "tool_rejections": 0,
+    "status_4xx": 0,
+    "status_5xx": 0,
+}
+
+def log_json(level: str, event: str, **fields: Any) -> None:
+    record = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "service": "harness",
+        "level": level,
+        "request_id": CURRENT_REQUEST_ID.get(),
+        "event": event,
+        **fields,
+    }
+    print(json.dumps(record, ensure_ascii=False), flush=True)
+
+
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
     req_id = _safe_req_id(request.headers.get("X-Request-ID", ""))
     token = CURRENT_REQUEST_ID.set(req_id)
-    logger.info(f"request_id={req_id} method={request.method} path={request.url.path}")
+    METRICS["total_requests"] += 1
+    t_req = time.perf_counter()
     try:
         response = await call_next(request)
+        dur_ms = round((time.perf_counter() - t_req) * 1000, 1)
+        if 400 <= response.status_code < 500:
+            METRICS["status_4xx"] += 1
+        elif response.status_code >= 500:
+            METRICS["status_5xx"] += 1
+        log_json("INFO", "http_request", method=request.method, path=request.url.path, status=response.status_code, latency_ms=dur_ms)
         response.headers["X-Request-ID"] = req_id
         return response
     finally:
@@ -268,6 +297,7 @@ async def _run_agent_core(req: AgentRunRequest):
                         "detail": str(audit_report)[:500],
                     },
                 )
+                METRICS["tool_rejections"] += 1
                 raise HTTPException(
                     status_code=403,
                     detail={"status": "REJECTED_BY_AUDIT", "audit_report": audit_report},
@@ -299,7 +329,7 @@ async def _run_agent_core(req: AgentRunRequest):
                 except asyncio.TimeoutError:
                     raise HTTPException(status_code=504, detail=f"Circuit Breaker: reflex exceeded {TIMEOUT_REFLEX_SEC}s")
                 except Exception as e:
-                    logger.error(f"request_id={CURRENT_REQUEST_ID.get()} reflex_upstream_error={e}")
+                    log_json("ERROR", "reflex_upstream_error", detail=str(e))
                     raise HTTPException(status_code=502, detail="Local Ollama upstream unavailable")
 
             elif route == "worker_heavy":
@@ -344,11 +374,17 @@ async def _run_agent_core(req: AgentRunRequest):
             if sandbox_res is not None:
                 degraded = True
                 err_msg = llm_err.detail if isinstance(llm_err, HTTPException) else str(llm_err)
-                logger.warning(f"request_id={CURRENT_REQUEST_ID.get()} post_tool_llm_degraded detail={err_msg}")
+                log_json("WARN", "post_tool_llm_degraded", detail=str(err_msg))
                 reply = "[Degraded] LLM応答の取得に失敗しました（二重実行防止のためツール実行結果を返却します）。"
             else:
                 raise
 
+    if route in METRICS["routes"]:
+        METRICS["routes"][route] += 1
+    if degraded:
+        METRICS["degraded_responses"] += 1
+    if sandbox_res is not None:
+        METRICS["tool_executions"] += 1
     if not degraded:
         save_session_turn(req.session_id, req.prompt, reply)
     latency_ms = round((time.perf_counter() - start) * 1000, 1)
@@ -518,3 +554,39 @@ def _safe_req_id(incoming: str) -> str:
     if incoming and len(incoming) <= 64 and incoming.isascii() and incoming.replace("-", "").isalnum():
         return incoming
     return f"req-{uuid.uuid4().hex[:12]}"
+
+@app.get("/metrics")
+async def get_metrics(format: str = "json"):
+    proxy_gov = {}
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            proxy_gov = (await client.get("http://proxy:8001/v1/governance/status")).json()
+    except Exception:
+        proxy_gov = {"status": "unavailable"}
+
+    if format == "prom":
+        from fastapi.responses import PlainTextResponse
+        lines = [
+            "# HELP harness_requests_total Total HTTP requests handled by harness",
+            "# TYPE harness_requests_total counter",
+            f"harness_requests_total {METRICS['total_requests']}",
+            "# HELP harness_degraded_responses_total Total degraded responses returned",
+            "# TYPE harness_degraded_responses_total counter",
+            f"harness_degraded_responses_total {METRICS['degraded_responses']}",
+            "# HELP harness_tool_executions_total Total sandbox tool executions",
+            "# TYPE harness_tool_executions_total counter",
+            f"harness_tool_executions_total {METRICS['tool_executions']}",
+            "# HELP harness_tool_rejections_total Total audit-rejected tool requests",
+            "# TYPE harness_tool_rejections_total counter",
+            f"harness_tool_rejections_total {METRICS['tool_rejections']}",
+            "# HELP proxy_cumulative_cost_usd Cumulative upstream LLM API cost in USD",
+            "# TYPE proxy_cumulative_cost_usd gauge",
+            f"proxy_cumulative_cost_usd {proxy_gov.get('cost_usd', {}).get('cumulative', 0.0)}",
+            "# HELP proxy_blocked_dlp_total Total egress DLP blocks",
+            "# TYPE proxy_blocked_dlp_total counter",
+            f"proxy_blocked_dlp_total {proxy_gov.get('blocked_dlp_count', 0)}",
+        ]
+        nl = chr(10)
+        return PlainTextResponse(nl.join(lines) + nl)
+
+    return {"service": "asymmetric-agent-harness", "harness": METRICS, "proxy": proxy_gov}

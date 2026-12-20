@@ -1,3 +1,4 @@
+import json
 import asyncio
 import hmac
 import os
@@ -16,8 +17,9 @@ app = FastAPI(title="Asymmetric Auth & Governance Proxy", version="1.2.1")
 @app.middleware("http")
 async def proxy_request_id_middleware(request: Request, call_next):
     req_id = _safe_req_id(request.headers.get("X-Request-ID", ""))
-    logger.info(f"request_id={req_id} method={request.method} path={request.url.path}")
+    t0 = time.perf_counter()
     response = await call_next(request)
+    print(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "service": "proxy", "request_id": req_id, "method": request.method, "path": request.url.path, "status": response.status_code, "latency_ms": round((time.perf_counter() - t0) * 1000, 1)}, ensure_ascii=False), flush=True)
     response.headers["X-Request-ID"] = req_id
     return response
 
