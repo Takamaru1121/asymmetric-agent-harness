@@ -316,6 +316,8 @@ async def _run_agent_core(req: AgentRunRequest):
             )
             sandbox_res["audit_report"] = audit_report
 
+        if route in METRICS["routes"]:
+            METRICS["routes"][route] += 1
         degraded = False
         try:
             if route == "reflex":
@@ -379,8 +381,6 @@ async def _run_agent_core(req: AgentRunRequest):
             else:
                 raise
 
-    if route in METRICS["routes"]:
-        METRICS["routes"][route] += 1
     if degraded:
         METRICS["degraded_responses"] += 1
     if sandbox_res is not None:
@@ -562,7 +562,11 @@ async def get_metrics(format: str = "json"):
         async with httpx.AsyncClient(timeout=3.0) as client:
             proxy_gov = (await client.get("http://proxy:8001/v1/governance/status")).json()
     except Exception:
-        proxy_gov = {"status": "unavailable"}
+        proxy_gov = {}
+
+    cost_val = proxy_gov.get("cost_usd", {}).get("cumulative", 0.0)
+    dlp_val = proxy_gov.get("blocked_dlp_count", 0)
+    killed_val = 1 if proxy_gov.get("killed") else 0
 
     if format == "prom":
         from fastapi.responses import PlainTextResponse
@@ -581,12 +585,22 @@ async def get_metrics(format: str = "json"):
             f"harness_tool_rejections_total {METRICS['tool_rejections']}",
             "# HELP proxy_cumulative_cost_usd Cumulative upstream LLM API cost in USD",
             "# TYPE proxy_cumulative_cost_usd gauge",
-            f"proxy_cumulative_cost_usd {proxy_gov.get('cost_usd', {}).get('cumulative', 0.0)}",
+            f"proxy_cumulative_cost_usd {cost_val}",
             "# HELP proxy_blocked_dlp_total Total egress DLP blocks",
             "# TYPE proxy_blocked_dlp_total counter",
-            f"proxy_blocked_dlp_total {proxy_gov.get('blocked_dlp_count', 0)}",
+            f"proxy_blocked_dlp_total {dlp_val}",
+            "# HELP proxy_kill_switch_active Emergency kill switch state (1=active, 0=inactive)",
+            "# TYPE proxy_kill_switch_active gauge",
+            f"proxy_kill_switch_active {killed_val}",
         ]
         nl = chr(10)
         return PlainTextResponse(nl.join(lines) + nl)
 
-    return {"service": "asymmetric-agent-harness", "harness": METRICS, "proxy": proxy_gov}
+    return {
+        "harness": METRICS,
+        "proxy": {
+            "cumulative_cost_usd": cost_val,
+            "blocked_dlp_total": dlp_val,
+            "kill_switch_active": killed_val,
+        },
+    }
