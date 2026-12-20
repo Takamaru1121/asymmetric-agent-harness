@@ -118,6 +118,7 @@ python3 scripts/agent_cli.py -s demo-01 "直近のシステムログからエラ
 
 ## 7. ドキュメント・技術解説
 * 設計詳細・アーキテクチャ解説資料: [docs/architecture-brief.html](./docs/architecture-brief.html)（[PDF版](./docs/architecture-brief.pdf)）
+- **技術解説記事（Zenn）**: [LLMにAPIキーを渡さない！ローカルLLM×商用APIを安全に統合する「AIエージェント・ハーネス」を自作した話](https://zenn.dev/takamaru1121/articles/6c484753fd6ead)
 
 ## 8. 📋 検証済みの範囲と既知の制限（Threat Model & Known Limitations）
 
