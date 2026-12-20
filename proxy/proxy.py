@@ -3,11 +3,23 @@ import hmac
 import os
 import time
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException
+import logging
+import uuid
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 import governance as gov
 
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [proxy] %(message)s")
+logger = logging.getLogger("proxy")
 app = FastAPI(title="Asymmetric Auth & Governance Proxy", version="1.2.1")
+
+@app.middleware("http")
+async def proxy_request_id_middleware(request: Request, call_next):
+    req_id = request.headers.get("X-Request-ID") or f"req-{uuid.uuid4().hex[:12]}"
+    logger.info(f"request_id={req_id} method={request.method} path={request.url.path}")
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = req_id
+    return response
 
 ANTHROPIC_ENDPOINT = "https://" + ".".join(["api", "anthropic", "com"]) + "/v1/messages"
 GEMINI_API_BASE = "https://" + ".".join(["generativelanguage", "googleapis", "com"]) + "/v1beta/models"

@@ -14,7 +14,10 @@ from fastapi import HTTPException
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 ALERT_WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL", "")
-SESSION_HMAC_SECRET = os.getenv("SESSION_HMAC_SECRET", "harness-internal-hmac-key-v1").encode()
+_raw_hmac = os.getenv("SESSION_HMAC_SECRET", "")
+if not _raw_hmac:
+    raise RuntimeError("FATAL: SESSION_HMAC_SECRET must be set (fail-closed)")
+SESSION_HMAC_SECRET = _raw_hmac.encode()
 
 ALLOWED_HOSTS = {".".join(["api", "anthropic", "com"]), ".".join(["generativelanguage", "googleapis", "com"])}
 MAX_CONCURRENCY = int(os.getenv("PROXY_MAX_CONCURRENCY", "4"))
@@ -100,9 +103,10 @@ def prune_windows(now: float) -> tuple[int, int]:
         STATE["tpm_window"].popleft()
     return len(STATE["rpm_window"]), sum(t for _, t in STATE["tpm_window"])
 
-def record_audit_incident(event_type: str, detail: str, sample: str = "", sid: str = "") -> dict[str, Any]:
+def record_audit_incident(event_type: str, detail: str, sample: str = "", sid: str = "", request_id: str = "-") -> dict[str, Any]:
     entry = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "request_id": request_id,
         "session_id": sid,
         "event_type": event_type,
         "detail": redact_secrets(detail),
@@ -187,7 +191,8 @@ async def record_security_event(sid: str, event_type: str, base_points: float, d
     elif score >= 30.0:
         record_audit_incident("STAGE1_THROTTLE_DOWNGRADE", f"Score={score:.1f} ({event_type}){corr_tag}", sample, sid)
 
-    return {"session_id": sid, "score": round(score, 1), "stage": get_session_stage(sid), "correlation": corr_reasons}
+    return {"request_id": request_id,
+        "session_id": sid, "score": round(score, 1), "stage": get_session_stage(sid), "correlation": corr_reasons}
 
 def get_session_stage(sid: str) -> str:
     now = time.time()

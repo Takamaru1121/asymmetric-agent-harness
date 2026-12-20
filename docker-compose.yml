@@ -25,6 +25,8 @@ services:
     environment:
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - PROXY_ADMIN_TOKEN=${PROXY_ADMIN_TOKEN:-}
+      - SESSION_HMAC_SECRET=${SESSION_HMAC_SECRET:-}
+      - PROXY_ADMIN_TOKEN=${PROXY_ADMIN_TOKEN:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
     networks:
       - internal_net

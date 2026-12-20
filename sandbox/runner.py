@@ -1,3 +1,7 @@
+import logging, uuid
+from fastapi import Request
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [sandbox] %(message)s")
+_sb_logger = logging.getLogger("sandbox")
 import time
 import json
 import logging
@@ -29,6 +33,14 @@ def log_audit(action: str, status: str, detail: str):
         "status": status,
         "detail": detail
     }, ensure_ascii=False))
+
+@app.middleware("http")
+async def sb_request_id_middleware(request: Request, call_next):
+    req_id = request.headers.get("X-Request-ID") or f"req-{uuid.uuid4().hex[:12]}"
+    _sb_logger.info(f"request_id={req_id} method={request.method} path={request.url.path}")
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = req_id
+    return response
 
 @app.post("/execute")
 async def execute_tool(req: ToolRequest):

@@ -8,20 +8,43 @@ import re
 import time
 from typing import Any
 import httpx
-from fastapi import FastAPI, HTTPException
+import logging
+import uuid
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 app = FastAPI(title="Asymmetric Agent Harness", version="0.3.0")
+
+
+from contextvars import ContextVar
+CURRENT_REQUEST_ID: ContextVar[str] = ContextVar("CURRENT_REQUEST_ID", default="-")
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    req_id = request.headers.get("X-Request-ID") or f"req-{uuid.uuid4().hex[:12]}"
+    token = CURRENT_REQUEST_ID.set(req_id)
+    logger.info(f"request_id={req_id} method={request.method} path={request.url.path}")
+    try:
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = req_id
+        return response
+    finally:
+        CURRENT_REQUEST_ID.reset(token)
 
 @app.get("/")
 def health_check():
     return {"status": "ok", "service": "asymmetric-agent-harness", "docs": "/docs"}
 
 # --- 内部エンドポイント設定 ---
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [harness] %(message)s")
+logger = logging.getLogger("harness")
+
 PROXY_URL = "http://proxy:8001/v1/llm/invoke"
-PROXY_ADMIN_TOKEN = os.getenv("PROXY_ADMIN_TOKEN", "proxy-admin-secret-v1")
-SESSION_HMAC_SECRET = os.getenv("SESSION_HMAC_SECRET", "harness-internal-hmac-key-v1").encode()
+_raw_hmac = os.getenv("SESSION_HMAC_SECRET", "")
+if not _raw_hmac:
+    raise RuntimeError("FATAL: SESSION_HMAC_SECRET must be set (fail-closed)")
+SESSION_HMAC_SECRET = _raw_hmac.encode()
 
 def sign_session_token(session_id: str | None) -> str:
     sid = session_id or "default-session"
@@ -121,7 +144,7 @@ async def call_proxy(
     try:
         res = await client.post(
             PROXY_URL,
-            headers={"X-Session-Token": sign_session_token(session_id)},
+            headers={"X-Session-Token": sign_session_token(session_id), "X-Request-ID": CURRENT_REQUEST_ID.get()},
             json={
                 "provider": provider,
                 "system_prompt": system_prompt,
@@ -155,6 +178,7 @@ async def execute_sandbox(
     try:
         sb = await client.post(
             SANDBOX_URL,
+            headers={"X-Request-ID": CURRENT_REQUEST_ID.get()},
             json={"action": action, "payload": payload, "approved": approved},
         )
     except httpx.RequestError as e:
@@ -412,24 +436,3 @@ async def openai_chat_completions(req: OpenAIChatRequest):
 async def proxy_governance_status():
     async with httpx.AsyncClient(timeout=5.0) as client:
         return (await client.get("http://proxy:8001/v1/governance/status")).json()
-
-@app.post("/v1/governance/kill")
-async def proxy_governance_kill(payload: dict[str, Any] | None = None):
-    async with httpx.AsyncClient(timeout=5.0) as client:
-        res = await client.post("http://proxy:8001/v1/governance/kill", headers={"X-Proxy-Admin-Token": PROXY_ADMIN_TOKEN}, json=payload or {"reason": "Triggered via Harness"})
-        if res.status_code != 200:
-            raise HTTPException(status_code=res.status_code, detail=res.text)
-        return res.json()
-
-@app.post("/v1/governance/reset")
-async def proxy_governance_reset():
-    async with httpx.AsyncClient(timeout=5.0) as client:
-        res = await client.post("http://proxy:8001/v1/governance/reset", headers={"X-Proxy-Admin-Token": PROXY_ADMIN_TOKEN})
-        if res.status_code != 200:
-            raise HTTPException(status_code=res.status_code, detail=res.text)
-        return res.json()
-
-@app.get("/v1/governance/incidents")
-async def proxy_governance_incidents():
-    async with httpx.AsyncClient(timeout=5.0) as client:
-        return (await client.get("http://proxy:8001/v1/governance/incidents")).json()
