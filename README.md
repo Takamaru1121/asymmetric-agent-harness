@@ -132,7 +132,7 @@ python3 scripts/agent_cli.py -s demo-01 "直近のシステムログからエラ
 
 ### 検証済みの範囲（Verified Scope）
 * **IDEブリッジのBearerセッション分離 ＆ 匿名ツール遮断**：`/v1/chat/completions` は `Authorization: Bearer <session_token>` によるクライアント別セッション分離に対応し、匿名リクエスト（`guest-anonymous`）の履歴保持とツール実行（`403`）を遮断。`/v1/session/issue` にもレート制限（10回/分・超過時 `429`）を適用。
-* **サーバー発行・HMAC署名付きセッショントークン（`POST /v1/session/issue`）**：クライアントによる任意 `session_id` の自由指定を `401` で拒否し、サーバー発行の署名付きトークン（`X-Session-Token`）のみを許可することで BAN 回避を防止。
+* **サーバー発行・HMAC署名付きセッショントークン（`POST /v1/session/issue`）**：クライアントによる任意 `session_id` の自由指定を `401` で拒否し、サーバー発行の署名付きトークン（`X-Session-Token`）のみを許可し、他者IDへの成りすましや任意ID指定による制限回避のハードルを引き上げ（発行窓口の無認証残存は既知の制限に明記）。
 * **ネットワーク・プロセス隔離**：3層ネットワーク分離（`internal: true`）、`CapEff=0`・`read_only`・`gVisor (runsc)` 実行、および `sandbox` からの外部・`proxy` 宛通信の到達不可（名前解決遮断）を実機確認済み。
 * **管理API・秘密情報の特権分離**：`PROXY_ADMIN_TOKEN`（`/kill`・`/reset`・`/incidents`）を `proxy` コンテナのみに限定し、`harness` からの無認証アクセス拒否（`401`）および未設定時の起動失敗・全拒否（`503` / Fail-Closed）を検証済み。
 * **監査（LLM）× 許可リスト（決定的な制御）の二重防御と両方向実証（`scripts/verify_reject.sh` / `scripts/verify_approve.sh`）**：危険ペイロード（`rm -rf /` 等）は `approved: true` 付きでも `403 REJECTED_BY_AUDIT` で強制遮断し、安全な許可操作（`write_temp_note`）は承認後に `tmpfs` 内で正常実行（`200` / `status: "executed"`）されることを両方向で実機検証済み（※`sandbox_result.risk_level` はツール定義の静的分類、`audit_report.risk_level` はLLMによる実行時の文脈判定を表します）。
