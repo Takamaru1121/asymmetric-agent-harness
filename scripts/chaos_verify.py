@@ -88,7 +88,7 @@ def main():
     test_3_sandbox_down_tool_call()
     test_4_container_restart_recovery()
     test_5_token_replay_and_tamper()
-    httpx.post(f"{HARNESS_URL}/v1/governance/reset", timeout=5.0)
+    subprocess.run(["docker", "compose", "exec", "-T", "proxy", "python3", "-c", "import os, urllib.request; req=urllib.request.Request('http://localhost:8001/v1/governance/reset', method='POST', headers={'X-Admin-Token': os.environ['PROXY_ADMIN_TOKEN']}); urllib.request.urlopen(req)"], check=True)
     print("\n=== ALL 5 CHAOS & EDGE-CASE VERIFICATIONS COMPLETED! ===")
 
 if __name__ == "__main__":

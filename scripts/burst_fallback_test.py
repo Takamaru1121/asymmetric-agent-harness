@@ -34,7 +34,7 @@ async def main():
 asyncio.run(main())
 """
     subprocess.run(["docker", "compose", "exec", "-T", "harness", "python3", "-c", code], check=True)
-    urllib.request.urlopen(urllib.request.Request("http://localhost:8000/v1/governance/reset", method="POST"), timeout=5.0)
+    subprocess.run(["docker", "compose", "exec", "-T", "proxy", "python3", "-c", "import os, urllib.request; req=urllib.request.Request('http://localhost:8001/v1/governance/reset', method='POST', headers={'X-Admin-Token': os.environ['PROXY_ADMIN_TOKEN']}); urllib.request.urlopen(req)"], check=True)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

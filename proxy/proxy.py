@@ -3,7 +3,7 @@ import hmac
 import os
 import time
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 import governance as gov
 
@@ -11,11 +11,13 @@ app = FastAPI(title="Asymmetric Auth & Governance Proxy", version="1.2.1")
 
 ANTHROPIC_ENDPOINT = "https://" + ".".join(["api", "anthropic", "com"]) + "/v1/messages"
 GEMINI_API_BASE = "https://" + ".".join(["generativelanguage", "googleapis", "com"]) + "/v1beta/models"
-PROXY_ADMIN_TOKEN = os.getenv("PROXY_ADMIN_TOKEN", "proxy-admin-secret-v1")
+ADMIN_TOKEN = os.getenv("PROXY_ADMIN_TOKEN", "")
 
-def verify_admin_token(x_proxy_admin_token: str | None) -> None:
-    if not x_proxy_admin_token or not hmac.compare_digest(x_proxy_admin_token, PROXY_ADMIN_TOKEN):
-        raise HTTPException(status_code=401, detail="Unauthorized: Invalid X-Proxy-Admin-Token")
+def require_admin(x_admin_token: str | None = Header(default=None)):
+    if not ADMIN_TOKEN:
+        raise HTTPException(status_code=503, detail="Admin API disabled: PROXY_ADMIN_TOKEN not set")
+    if not x_admin_token or not hmac.compare_digest(x_admin_token, ADMIN_TOKEN):
+        raise HTTPException(status_code=401, detail="Unauthorized")
 
 class ProxyInvokeRequest(BaseModel):
     provider: str
@@ -109,19 +111,17 @@ async def _call_upstream(req: ProxyInvokeRequest, in_tok: int, client: httpx.Asy
 def governance_status():
     return gov.get_status()
 
-@app.post("/v1/governance/kill")
-async def governance_kill(req: KillRequest, x_proxy_admin_token: str | None = Header(default=None)):
-    verify_admin_token(x_proxy_admin_token)
+@app.post("/v1/governance/kill", dependencies=[Depends(require_admin)])
+async def governance_kill(req: KillRequest):
     return await gov.trigger_kill_switch(req.reason)
 
-@app.post("/v1/governance/reset")
-def governance_reset(x_proxy_admin_token: str | None = Header(default=None)):
-    verify_admin_token(x_proxy_admin_token)
+@app.post("/v1/governance/reset", dependencies=[Depends(require_admin)])
+def governance_reset():
     return gov.reset_kill_switch()
 
-@app.get("/v1/governance/incidents")
+@app.get("/v1/governance/incidents", dependencies=[Depends(require_admin)])
 def governance_incidents(limit: int = 20):
-    return {"incidents": gov.read_incidents(limit)}
+    return {"incidents": gov.read_incidents(min(max(limit, 1), 200))}
 
 @app.post("/v1/governance/event")
 async def governance_report_event(req: SecurityEventRequest):
