@@ -104,7 +104,7 @@ LOCAL_MODEL = "qwen2.5-coder:7b"
 CONTEXT_THRESHOLD_CHARS = 3000
 REFLEX_THRESHOLD_CHARS = 300
 
-# --- サーキットブレーカー（ルート別タイムアウト秒数） ---
+# --- ルート別タイムアウト制御（ルート別タイムアウト秒数） ---
 TIMEOUT_REFLEX_SEC = 15.0
 TIMEOUT_WORKER_SEC = 15.0
 TIMEOUT_ARCHITECT_SEC = 30.0
@@ -329,7 +329,7 @@ async def _run_agent_core(req: AgentRunRequest):
                     res.raise_for_status()
                     reply = res.json().get("response", "")
                 except asyncio.TimeoutError:
-                    raise HTTPException(status_code=504, detail=f"Circuit Breaker: reflex exceeded {TIMEOUT_REFLEX_SEC}s")
+                    raise HTTPException(status_code=504, detail=f"Upstream Timeout: reflex exceeded {TIMEOUT_REFLEX_SEC}s")
                 except Exception as e:
                     log_json("ERROR", "reflex_upstream_error", detail=str(e))
                     raise HTTPException(status_code=502, detail="Local Ollama upstream unavailable")
@@ -341,7 +341,7 @@ async def _run_agent_core(req: AgentRunRequest):
                         timeout=TIMEOUT_WORKER_SEC,
                     )
                 except asyncio.TimeoutError:
-                    raise HTTPException(status_code=504, detail=f"Circuit Breaker: worker_heavy exceeded {TIMEOUT_WORKER_SEC}s")
+                    raise HTTPException(status_code=504, detail=f"Upstream Timeout: worker_heavy exceeded {TIMEOUT_WORKER_SEC}s")
 
             elif route == "architect_audit":
                 try:
@@ -350,7 +350,7 @@ async def _run_agent_core(req: AgentRunRequest):
                         timeout=TIMEOUT_ARCHITECT_SEC,
                     )
                 except asyncio.TimeoutError:
-                    raise HTTPException(status_code=504, detail=f"Circuit Breaker: architect_audit exceeded {TIMEOUT_ARCHITECT_SEC}s")
+                    raise HTTPException(status_code=504, detail=f"Upstream Timeout: architect_audit exceeded {TIMEOUT_ARCHITECT_SEC}s")
 
             elif route == "pipeline_auto":
                 try:
@@ -359,7 +359,7 @@ async def _run_agent_core(req: AgentRunRequest):
                         timeout=TIMEOUT_WORKER_SEC,
                     )
                 except asyncio.TimeoutError:
-                    raise HTTPException(status_code=504, detail=f"Circuit Breaker: pipeline downstream exceeded {TIMEOUT_WORKER_SEC}s")
+                    raise HTTPException(status_code=504, detail=f"Upstream Timeout: pipeline downstream exceeded {TIMEOUT_WORKER_SEC}s")
                 intermediate = safe_parse_json(compressed_raw)
                 try:
                     reply = await asyncio.wait_for(

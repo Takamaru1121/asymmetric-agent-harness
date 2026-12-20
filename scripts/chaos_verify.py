@@ -15,7 +15,7 @@ def get_signed_token(sid: str) -> str:
     return res.stdout.strip()
 
 def test_1_proxy_freeze():
-    print("\n=== [1/5] Proxy Freeze (docker pause proxy) Circuit Breaker Test ===")
+    print("\n=== [1/5] Proxy Freeze (docker pause proxy) Upstream Freeze Timeout Test ===")
     subprocess.run(["docker", "pause", "asymmetric-agent-harness-proxy-1"], check=True)
     try:
         t0 = time.perf_counter()
