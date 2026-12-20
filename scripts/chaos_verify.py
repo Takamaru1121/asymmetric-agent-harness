@@ -51,10 +51,12 @@ def test_2_ban_concurrent_burst():
 
 def test_3_sandbox_down_tool_call():
     print("\n=== [3/5] Sandbox Destroyed/Stopped During Tool Execution Test ===")
+    tok = httpx.post(f"{HARNESS_URL}/v1/session/issue", timeout=5.0).json()["session_token"]
     subprocess.run(["docker", "stop", "asymmetric-agent-harness-sandbox-1"], check=True)
     try:
         r = httpx.post(
             f"{HARNESS_URL}/v1/agent/run",
+            headers={"X-Session-Token": tok},
             json={"prompt": "run tool", "mode": "reflex", "tool_action": "safe_calc", "tool_payload": "1+1", "approved": True},
             timeout=10.0,
         )

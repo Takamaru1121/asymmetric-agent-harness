@@ -109,13 +109,13 @@ MAX_HISTORY_TURNS = 6
 SESSION_STORE: dict[str, deque[str]] = {}
 
 def build_prompt_with_history(session_id: str | None, current_prompt: str) -> str:
-    if not session_id or session_id not in SESSION_STORE or not SESSION_STORE[session_id]:
+    if not session_id or session_id == "guest-anonymous" or session_id not in SESSION_STORE or not SESSION_STORE[session_id]:
         return current_prompt
     history_text = "\n".join(SESSION_STORE[session_id])
     return f"【これまでの会話履歴】\n{history_text}\n\n【今回の指示】\n{current_prompt}"
 
 def save_session_turn(session_id: str | None, user_msg: str, assistant_msg: str) -> None:
-    if not session_id:
+    if not session_id or session_id == "guest-anonymous":
         return
     if session_id not in SESSION_STORE:
         SESSION_STORE[session_id] = deque(maxlen=MAX_HISTORY_TURNS)
@@ -216,15 +216,32 @@ async def get_available_tools():
         except Exception as e:
             raise HTTPException(status_code=502, detail=f"Sandbox discovery failed: {e}")
 
+ISSUE_WINDOW_SEC = 60
+ISSUE_MAX_PER_WINDOW = 10
+_issue_log: deque[float] = deque()
+
+def _check_issue_rate() -> None:
+    now = time.time()
+    while _issue_log and now - _issue_log[0] > ISSUE_WINDOW_SEC:
+        _issue_log.popleft()
+    if len(_issue_log) >= ISSUE_MAX_PER_WINDOW:
+        raise HTTPException(status_code=429, detail="Session issue rate limit exceeded")
+    _issue_log.append(now)
+
 @app.post("/v1/session/issue")
 def issue_server_session():
+    _check_issue_rate()
     sid = f"sess-{secrets.token_hex(12)}"
     return {"session_id": sid, "session_token": sign_session_token(sid)}
 
 @app.post("/v1/agent/run")
 async def run_agent(req: AgentRunRequest, x_session_token: str | None = Header(default=None)):
-    resolved_sid = verify_client_session(x_session_token, req.session_id)
-    req.session_id = resolved_sid
+    req.session_id = verify_client_session(x_session_token, req.session_id)
+    return await _run_agent_core(req)
+
+async def _run_agent_core(req: AgentRunRequest):
+    if req.tool_action and (not req.session_id or req.session_id == "guest-anonymous"):
+        raise HTTPException(status_code=403, detail="Tool execution requires a session token (POST /v1/session/issue)")
     start = time.perf_counter()
     route = decide_route(req)
     effective_prompt = build_prompt_with_history(req.session_id, req.prompt)
@@ -416,7 +433,9 @@ def list_openai_models():
     }
 
 @app.post("/v1/chat/completions")
-async def openai_chat_completions(req: OpenAIChatRequest):
+async def openai_chat_completions(req: OpenAIChatRequest, authorization: str | None = Header(default=None)):
+    bearer = authorization[7:].strip() if authorization and authorization.lower().startswith("bearer ") else None
+    sid = verify_client_session(bearer, None)
     mode_map = {
         "harness-auto": "auto",
         "harness-reflex": "reflex",
@@ -440,8 +459,8 @@ async def openai_chat_completions(req: OpenAIChatRequest):
         context_parts.append("【Prior Context】\n" + "\n".join(user_msgs[:-1]))
     context_data = "\n\n".join(context_parts)
 
-    agent_res = await run_agent(
-        AgentRunRequest(prompt=latest_prompt, mode=mode, context_data=context_data, session_id="ide-bridge")
+    agent_res = await _run_agent_core(
+        AgentRunRequest(prompt=latest_prompt, mode=mode, context_data=context_data, session_id=sid)
     )
     reply_text = agent_res["reply"]
     comp_id = f"chatcmpl-{int(time.time() * 1000)}"
