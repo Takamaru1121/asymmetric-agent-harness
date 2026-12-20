@@ -299,7 +299,8 @@ async def _run_agent_core(req: AgentRunRequest):
                 except asyncio.TimeoutError:
                     raise HTTPException(status_code=504, detail=f"Circuit Breaker: reflex exceeded {TIMEOUT_REFLEX_SEC}s")
                 except Exception as e:
-                    raise HTTPException(status_code=502, detail=f"Local Ollama failed: {e}")
+                    logger.error(f"request_id={CURRENT_REQUEST_ID.get()} reflex_upstream_error={e}")
+                    raise HTTPException(status_code=502, detail="Local Ollama upstream unavailable")
 
             elif route == "worker_heavy":
                 try:
@@ -343,7 +344,8 @@ async def _run_agent_core(req: AgentRunRequest):
             if sandbox_res is not None:
                 degraded = True
                 err_msg = llm_err.detail if isinstance(llm_err, HTTPException) else str(llm_err)
-                reply = f"[Degraded / ツール実行完了・LLM応答縮退] ツール実行は正常に完了しましたが、下流LLM応答の取得に失敗しました（二重実行防止のため実行結果を返却します）: {err_msg}"
+                logger.warning(f"request_id={CURRENT_REQUEST_ID.get()} post_tool_llm_degraded detail={err_msg}")
+                reply = "[Degraded] LLM応答の取得に失敗しました（二重実行防止のためツール実行結果を返却します）。"
             else:
                 raise
 
