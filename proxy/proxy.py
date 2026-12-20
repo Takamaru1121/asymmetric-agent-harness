@@ -78,7 +78,7 @@ async def _call_upstream(req: ProxyInvokeRequest, in_tok: int, client: httpx.Asy
             gov.record_usage("mock-gemini", in_tok, gov.estimate_tokens(mock_text))
             return {"provider": "gemini", "model": "mock-gemini", "text": mock_text}
 
-        model = model_req or "gemini-2.5-flash"
+        model = model_req or "gemini-3.5-flash-lite"
         url = f"{GEMINI_API_BASE}/{model}:generateContent"
         gov.verify_destination(url)
         headers = {"x-goog-api-key": gov.GEMINI_API_KEY, "content-type": "application/json"}
