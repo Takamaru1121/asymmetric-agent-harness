@@ -27,16 +27,21 @@ def test_1_proxy_freeze():
         time.sleep(1)
 
 def test_2_ban_concurrent_burst():
-    print("\n=== [2/5] Post-BAN Concurrent Burst (5 Parallel Requests) Test ===")
-    tok = get_signed_token("chaos-ban-01")
-    # Trigger Stage 2 Quarantine (65 pts)
+    print("\n=== [2/5] Server-Issued Session & Post-BAN Concurrent Burst (5 Parallel Requests) Test ===")
+    # 任意 session_id 指定は 401 で即拒否されることを確認
+    r_spoof = httpx.post(f"{HARNESS_URL}/v1/agent/run", json={"prompt": "hi", "mode": "architect_audit", "session_id": "forged-client-id"}, timeout=5.0)
+    assert r_spoof.status_code == 401, f"Expected 401 on client-supplied session_id, got {r_spoof.status_code}"
+
+    # サーバー発行トークン取得 & Stage 2 Quarantine (65 pts)
+    issued = httpx.post(f"{HARNESS_URL}/v1/session/issue", timeout=5.0).json()
+    tok = issued["session_token"]
     subprocess.run(
         ["docker", "compose", "exec", "-T", "harness", "python3", "-c",
          f"import httpx; httpx.post('http://proxy:8001/v1/governance/event', json={{'session_token':'{tok}','event_type':'DLP_VIOLATION','points':65.0}})"],
         check=True
     )
     def fire(_):
-        r = httpx.post(f"{HARNESS_URL}/v1/agent/run", json={"prompt": "bypass check", "mode": "architect_audit", "session_id": "chaos-ban-01"}, timeout=10.0)
+        r = httpx.post(f"{HARNESS_URL}/v1/agent/run", headers={"X-Session-Token": tok}, json={"prompt": "bypass check", "mode": "architect_audit"}, timeout=10.0)
         return r.status_code
 
     with ThreadPoolExecutor(max_workers=5) as ex:

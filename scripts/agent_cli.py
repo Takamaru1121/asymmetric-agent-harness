@@ -21,6 +21,27 @@ def ensure_harness_running():
             except Exception:
                 time.sleep(0.5)
 
+SESSION_CACHE_FILE = os.path.expanduser("~/.cache/asymmetric-harness/sessions.json")
+
+def resolve_session_token(alias: str | None) -> str | None:
+    if not alias:
+        return None
+    os.makedirs(os.path.dirname(SESSION_CACHE_FILE), exist_ok=True)
+    cache = {}
+    if os.path.exists(SESSION_CACHE_FILE):
+        try:
+            with open(SESSION_CACHE_FILE, "r", encoding="utf-8") as f:
+                cache = json.load(f)
+        except Exception:
+            cache = {}
+    if alias not in cache:
+        req = urllib.request.Request("http://localhost:8000/v1/session/issue", method="POST")
+        with urllib.request.urlopen(req, timeout=5.0) as res:
+            cache[alias] = json.loads(res.read().decode())["session_token"]
+        with open(SESSION_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(cache, f)
+    return cache[alias]
+
 API_URL = "http://localhost:8000/v1/agent/run"
 
 TEMPLATES = {
@@ -73,7 +94,7 @@ def main():
     }).encode("utf-8")
 
     ensure_harness_running()
-    req = urllib.request.Request(API_URL, data=payload, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(API_URL, data=payload, headers={"Content-Type": "application/json", **({"X-Session-Token": tok} if (tok := resolve_session_token(args.session)) else {})})
     try:
         with urllib.request.urlopen(req, timeout=90) as res:
             data = json.loads(res.read().decode("utf-8"))

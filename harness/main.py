@@ -5,12 +5,13 @@ import hmac
 import json
 import os
 import re
+import secrets
 import time
 from typing import Any
 import httpx
 import logging
 import uuid
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -47,9 +48,25 @@ if not _raw_hmac:
 SESSION_HMAC_SECRET = _raw_hmac.encode()
 
 def sign_session_token(session_id: str | None) -> str:
-    sid = session_id or "default-session"
+    sid = session_id or "guest-anonymous"
     sig = hmac.new(SESSION_HMAC_SECRET, sid.encode(), hashlib.sha256).hexdigest()[:24]
     return f"{sid}.{sig}"
+
+def verify_client_session(token: str | None, legacy_session_id: str | None) -> str:
+    if legacy_session_id is not None:
+        raise HTTPException(
+            status_code=401,
+            detail="Client-supplied session_id is forbidden (BAN-evasion protection). Request a signed token via POST /v1/session/issue and pass X-Session-Token."
+        )
+    if not token:
+        return "guest-anonymous"
+    if "." not in token:
+        raise HTTPException(status_code=401, detail="Malformed X-Session-Token")
+    sid, sig = token.rsplit(".", 1)
+    expected = hmac.new(SESSION_HMAC_SECRET, sid.encode(), hashlib.sha256).hexdigest()[:24]
+    if not hmac.compare_digest(sig, expected) or not sid.startswith("sess-"):
+        raise HTTPException(status_code=401, detail="Invalid or forged X-Session-Token")
+    return sid
 SANDBOX_URL = "http://sandbox:8002/execute"
 OLLAMA_URL = "http://" + "host.docker.internal:11434/api/generate"
 
@@ -199,8 +216,15 @@ async def get_available_tools():
         except Exception as e:
             raise HTTPException(status_code=502, detail=f"Sandbox discovery failed: {e}")
 
+@app.post("/v1/session/issue")
+def issue_server_session():
+    sid = f"sess-{secrets.token_hex(12)}"
+    return {"session_id": sid, "session_token": sign_session_token(sid)}
+
 @app.post("/v1/agent/run")
-async def run_agent(req: AgentRunRequest):
+async def run_agent(req: AgentRunRequest, x_session_token: str | None = Header(default=None)):
+    resolved_sid = verify_client_session(x_session_token, req.session_id)
+    req.session_id = resolved_sid
     start = time.perf_counter()
     route = decide_route(req)
     effective_prompt = build_prompt_with_history(req.session_id, req.prompt)
