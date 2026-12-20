@@ -2,14 +2,13 @@ services:
   # 1. ハーネスコア（APIキーを持たず、ユーザー窓口と反射系・熟慮系の振り分けを担当）
   harness:
     build: ./harness
-    env_file:
-      - .env
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       - OLLAMA_HOST=${OLLAMA_HOST:-http://docker.internal}
       - PROXY_URL=http://proxy:8001
       - SANDBOX_URL=http://sandbox:8002
+      - SESSION_HMAC_SECRET=${SESSION_HMAC_SECRET:?must be set}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -25,7 +24,6 @@ services:
     environment:
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - PROXY_ADMIN_TOKEN=${PROXY_ADMIN_TOKEN:-}
-      - SESSION_HMAC_SECRET=${SESSION_HMAC_SECRET:-}
       - PROXY_ADMIN_TOKEN=${PROXY_ADMIN_TOKEN:-}
       - SESSION_HMAC_SECRET=${SESSION_HMAC_SECRET:-}
       - PROXY_ADMIN_TOKEN=${PROXY_ADMIN_TOKEN:-}

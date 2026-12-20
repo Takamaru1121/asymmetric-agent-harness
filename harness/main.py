@@ -405,7 +405,14 @@ class HealRequest(BaseModel):
     max_retries: int = 3
 
 @app.post("/v1/agent/heal")
-async def heal_code(req: HealRequest):
+async def heal_code(req: HealRequest, x_session_token: str | None = Header(default=None)):
+    if os.getenv("ENABLE_HEAL") != "1":
+        raise HTTPException(status_code=404, detail="Endpoint disabled by default (set ENABLE_HEAL=1)")
+    sid = verify_client_session(x_session_token, None)
+    if sid == "guest-anonymous":
+        raise HTTPException(status_code=403, detail="Session token required")
+    if len(req.code) > 20_000 or len(req.test_code) > 20_000:
+        raise HTTPException(status_code=413, detail="Payload too large")
     start = time.perf_counter()
     current_code = req.code
     last_error = ""

@@ -149,7 +149,7 @@ def _get_session_rec(sid: str, now: float) -> dict[str, Any]:
     rec["last_ts"] = now
     return rec
 
-async def record_security_event(sid: str, event_type: str, base_points: float, detail: str = "", sample: str = "") -> dict[str, Any]:
+async def record_security_event(sid: str, event_type: str, base_points: float, detail: str = "", sample: str = "", request_id: str = "-") -> dict[str, Any]:
     now = time.time()
     rec = _get_session_rec(sid, now)
     bonus = 0.0
@@ -192,7 +192,7 @@ async def record_security_event(sid: str, event_type: str, base_points: float, d
         record_audit_incident("STAGE1_THROTTLE_DOWNGRADE", f"Score={score:.1f} ({event_type}){corr_tag}", sample, sid)
 
     return {"request_id": request_id,
-        "session_id": sid, "score": round(score, 1), "stage": get_session_stage(sid), "correlation": corr_reasons}
+        "request_id": request_id, "session_id": sid, "score": round(score, 1), "stage": get_session_stage(sid), "correlation": corr_reasons}
 
 def get_session_stage(sid: str) -> str:
     now = time.time()
