@@ -20,6 +20,7 @@ def health_check():
 
 # --- 内部エンドポイント設定 ---
 PROXY_URL = "http://proxy:8001/v1/llm/invoke"
+PROXY_ADMIN_TOKEN = os.getenv("PROXY_ADMIN_TOKEN", "proxy-admin-secret-v1")
 SESSION_HMAC_SECRET = os.getenv("SESSION_HMAC_SECRET", "harness-internal-hmac-key-v1").encode()
 
 def sign_session_token(session_id: str | None) -> str:
@@ -415,12 +416,18 @@ async def proxy_governance_status():
 @app.post("/v1/governance/kill")
 async def proxy_governance_kill(payload: dict[str, Any] | None = None):
     async with httpx.AsyncClient(timeout=5.0) as client:
-        return (await client.post("http://proxy:8001/v1/governance/kill", json=payload or {"reason": "Triggered via Harness"})).json()
+        res = await client.post("http://proxy:8001/v1/governance/kill", headers={"X-Proxy-Admin-Token": PROXY_ADMIN_TOKEN}, json=payload or {"reason": "Triggered via Harness"})
+        if res.status_code != 200:
+            raise HTTPException(status_code=res.status_code, detail=res.text)
+        return res.json()
 
 @app.post("/v1/governance/reset")
 async def proxy_governance_reset():
     async with httpx.AsyncClient(timeout=5.0) as client:
-        return (await client.post("http://proxy:8001/v1/governance/reset")).json()
+        res = await client.post("http://proxy:8001/v1/governance/reset", headers={"X-Proxy-Admin-Token": PROXY_ADMIN_TOKEN})
+        if res.status_code != 200:
+            raise HTTPException(status_code=res.status_code, detail=res.text)
+        return res.json()
 
 @app.get("/v1/governance/incidents")
 async def proxy_governance_incidents():
