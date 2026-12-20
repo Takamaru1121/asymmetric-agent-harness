@@ -126,6 +126,7 @@ python3 scripts/agent_cli.py -s demo-01 "直近のシステムログからエラ
 ### 検証済みの範囲（Verified Scope）
 * **ネットワーク・プロセス隔離**：3層ネットワーク分離（`internal: true`）、`CapEff=0`・`read_only`・`gVisor (runsc)` 実行、および `sandbox` からの外部・`proxy` 宛通信の到達不可（名前解決遮断）を実機確認済み。
 * **管理API・秘密情報の特権分離**：`PROXY_ADMIN_TOKEN`（`/kill`・`/reset`・`/incidents`）を `proxy` コンテナのみに限定し、`harness` からの無認証アクセス拒否（`401`）および未設定時の起動失敗・全拒否（`503` / Fail-Closed）を検証済み。
+* **監査（LLM）× 許可リスト（決定的な制御）の二重防御と両方向実証（`scripts/verify_reject.sh` / `scripts/verify_approve.sh`）**：危険ペイロード（`rm -rf /` 等）は `approved: true` 付きでも `403 REJECTED_BY_AUDIT` で強制遮断し、安全な許可操作（`write_temp_note`）は承認後に `tmpfs` 内で正常実行（`200` / `status: "executed"`）されることを両方向で実機検証済み（※`sandbox_result.risk_level` はツール定義の静的分類、`audit_report.risk_level` はLLMによる実行時の文脈判定を表します）。
 * **フェイルクローズ事前監査の強制力**：事前AI監査が `REJECT` または `HIGH` リスク（あるいは `APPROVE` 以外の不正形式）を返した場合、リクエスト側に `approved: true` が付いていても `403 REJECTED_BY_AUDIT` で強制遮断することを実機検証済み。
 * **並行処理・境界条件耐性**：セマフォ非再入デッドロックの再現と解消（30並列バースト `4,144.4 ms` / 全件 `200`）、BAN直後の並列ブロック（`403`）、`X-Request-ID` による3コンテナ横断トレーシングを検証済み。
 
