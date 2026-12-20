@@ -246,57 +246,65 @@ async def run_agent(req: AgentRunRequest):
             sandbox_res["audit_report"] = audit_report
 
         degraded = False
-        if route == "reflex":
-            try:
-                res = await asyncio.wait_for(
-                    client.post(OLLAMA_URL, json={"model": LOCAL_MODEL, "prompt": effective_prompt, "stream": False}),
-                    timeout=TIMEOUT_REFLEX_SEC,
-                )
-                res.raise_for_status()
-                reply = res.json().get("response", "")
-            except asyncio.TimeoutError:
-                raise HTTPException(status_code=504, detail=f"Circuit Breaker: reflex exceeded {TIMEOUT_REFLEX_SEC}s")
-            except Exception as e:
-                raise HTTPException(status_code=502, detail=f"Local Ollama failed: {e}")
+        try:
+            if route == "reflex":
+                try:
+                    res = await asyncio.wait_for(
+                        client.post(OLLAMA_URL, json={"model": LOCAL_MODEL, "prompt": effective_prompt, "stream": False}),
+                        timeout=TIMEOUT_REFLEX_SEC,
+                    )
+                    res.raise_for_status()
+                    reply = res.json().get("response", "")
+                except asyncio.TimeoutError:
+                    raise HTTPException(status_code=504, detail=f"Circuit Breaker: reflex exceeded {TIMEOUT_REFLEX_SEC}s")
+                except Exception as e:
+                    raise HTTPException(status_code=502, detail=f"Local Ollama failed: {e}")
 
-        elif route == "worker_heavy":
-            try:
-                reply = await asyncio.wait_for(
-                    call_proxy(client, "gemini", PROMPTS["worker_heavy"], f"指示:\n{effective_prompt}\n\n対象データ:\n{req.context_data}", session_id=req.session_id),
-                    timeout=TIMEOUT_WORKER_SEC,
-                )
-            except asyncio.TimeoutError:
-                raise HTTPException(status_code=504, detail=f"Circuit Breaker: worker_heavy exceeded {TIMEOUT_WORKER_SEC}s")
+            elif route == "worker_heavy":
+                try:
+                    reply = await asyncio.wait_for(
+                        call_proxy(client, "gemini", PROMPTS["worker_heavy"], f"指示:\n{effective_prompt}\n\n対象データ:\n{req.context_data}", session_id=req.session_id),
+                        timeout=TIMEOUT_WORKER_SEC,
+                    )
+                except asyncio.TimeoutError:
+                    raise HTTPException(status_code=504, detail=f"Circuit Breaker: worker_heavy exceeded {TIMEOUT_WORKER_SEC}s")
 
-        elif route == "architect_audit":
-            try:
-                reply = await asyncio.wait_for(
-                    call_proxy(client, "claude", PROMPTS["architect_audit"], f"指示:\n{effective_prompt}\n\n補足情報:\n{req.context_data}", session_id=req.session_id),
-                    timeout=TIMEOUT_ARCHITECT_SEC,
-                )
-            except asyncio.TimeoutError:
-                raise HTTPException(status_code=504, detail=f"Circuit Breaker: architect_audit exceeded {TIMEOUT_ARCHITECT_SEC}s")
+            elif route == "architect_audit":
+                try:
+                    reply = await asyncio.wait_for(
+                        call_proxy(client, "claude", PROMPTS["architect_audit"], f"指示:\n{effective_prompt}\n\n補足情報:\n{req.context_data}", session_id=req.session_id),
+                        timeout=TIMEOUT_ARCHITECT_SEC,
+                    )
+                except asyncio.TimeoutError:
+                    raise HTTPException(status_code=504, detail=f"Circuit Breaker: architect_audit exceeded {TIMEOUT_ARCHITECT_SEC}s")
 
-        elif route == "pipeline_auto":
-            try:
-                compressed_raw = await asyncio.wait_for(
-                    call_proxy(client, "gemini", PROMPTS["pipeline_worker"], f"目的: {effective_prompt}\n\n生データ:\n{req.context_data}", json_mode=True, session_id=req.session_id),
-                    timeout=TIMEOUT_WORKER_SEC,
-                )
-            except asyncio.TimeoutError:
-                raise HTTPException(status_code=504, detail=f"Circuit Breaker: pipeline downstream exceeded {TIMEOUT_WORKER_SEC}s")
-            intermediate = safe_parse_json(compressed_raw)
-            try:
-                reply = await asyncio.wait_for(
-                    call_proxy(client, "claude", PROMPTS["pipeline_architect"], f"元の依頼: {effective_prompt}\n\n下流ワーカーからの抽出JSON:\n{compressed_raw}", session_id=req.session_id),
-                    timeout=TIMEOUT_ARCHITECT_SEC,
-                )
-            except asyncio.TimeoutError:
+            elif route == "pipeline_auto":
+                try:
+                    compressed_raw = await asyncio.wait_for(
+                        call_proxy(client, "gemini", PROMPTS["pipeline_worker"], f"目的: {effective_prompt}\n\n生データ:\n{req.context_data}", json_mode=True, session_id=req.session_id),
+                        timeout=TIMEOUT_WORKER_SEC,
+                    )
+                except asyncio.TimeoutError:
+                    raise HTTPException(status_code=504, detail=f"Circuit Breaker: pipeline downstream exceeded {TIMEOUT_WORKER_SEC}s")
+                intermediate = safe_parse_json(compressed_raw)
+                try:
+                    reply = await asyncio.wait_for(
+                        call_proxy(client, "claude", PROMPTS["pipeline_architect"], f"元の依頼: {effective_prompt}\n\n下流ワーカーからの抽出JSON:\n{compressed_raw}", session_id=req.session_id),
+                        timeout=TIMEOUT_ARCHITECT_SEC,
+                    )
+                except asyncio.TimeoutError:
+                    degraded = True
+                    reply = "[Partial Response / 縮退応答] 上流推論がタイムアウトしたため、下流ワーカーによる抽出結果のみを返却します。"
+
+            else:
+                raise HTTPException(status_code=400, detail=f"Unknown route: {route}")
+        except Exception as llm_err:
+            if sandbox_res is not None:
                 degraded = True
-                reply = "[Partial Response / 縮退応答] 上流推論がタイムアウトしたため、下流ワーカーによる抽出結果のみを返却します。"
-
-        else:
-            raise HTTPException(status_code=400, detail=f"Unknown route: {route}")
+                err_msg = llm_err.detail if isinstance(llm_err, HTTPException) else str(llm_err)
+                reply = f"[Degraded / ツール実行完了・LLM応答縮退] ツール実行は正常に完了しましたが、下流LLM応答の取得に失敗しました（二重実行防止のため実行結果を返却します）: {err_msg}"
+            else:
+                raise
 
     if not degraded:
         save_session_turn(req.session_id, req.prompt, reply)
